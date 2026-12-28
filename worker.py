@@ -138,15 +138,28 @@ def decided(stage: str, jid: str) -> bool:
     return p.exists() and p.stat().st_size > 0
 
 
+def next_job(stage: str) -> tuple[str, str] | None:
+    """Claim the first job not done, failed or running; the list is re-read
+    each time, so jobs added to jobs.txt (plan.py) are picked up live."""
+    for jid, cmd in read_jobs(stage):
+        if job_state(stage, jid).get("status") in ("done", "failed"):
+            continue
+        if claim(stage, jid):
+            return jid, cmd
+    return None
+
+
 def gpu_loop(stages: list[str], gpu: str, python: str) -> None:
     for stage in stages:
-        for jid, cmd in read_jobs(stage):
+        while True:
             if (RUNS / "STOP").exists():
                 log(f"GPU {gpu}: STOP file, exiting")
                 return
+            job = next_job(stage)
+            if job is None:
+                break
+            jid, cmd = job
             st = job_state(stage, jid)
-            if st.get("status") in ("done", "failed") or not claim(stage, jid):
-                continue
             try:
                 hangs, others = st.get("hangs", 0), st.get("errors", 0)
                 while True:

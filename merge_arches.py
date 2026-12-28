@@ -61,7 +61,11 @@ def main() -> None:
     p.add_argument("exports", nargs="+")
     p.add_argument("--force", action="store_true", help="merge into a workspace whose tables were changed")
     a = p.parse_args()
-    if subprocess.run(["git", "diff", "--quiet", "--", "csrc/rocm"], cwd=ROOT).returncode and not a.force:
+    st = subprocess.run(["git", "-c", "safe.directory=*", "status", "--porcelain", "--", "csrc/rocm"],
+                        cwd=ROOT, capture_output=True, text=True)
+    if st.returncode:
+        print(f"WARN cannot check csrc/rocm with git ({st.stderr.strip()[:200]})")
+    elif st.stdout.strip() and not a.force:
         raise SystemExit("csrc/rocm has changes; merge in a clean clone (see the docstring) or pass --force")
 
     merged = ROOT / "runs" / "merge"

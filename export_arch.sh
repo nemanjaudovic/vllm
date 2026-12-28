@@ -20,7 +20,7 @@ print("unknown")
 EOF
 )
 python3 worker.py --status > runs/worker_status.txt 2>&1 || true
-git diff -- csrc/rocm > runs/tables_${fam}.diff || true
+git -c safe.directory="*" diff shipped -- csrc/rocm > runs/tables_${fam}.diff || true
 mkdir -p exports
 out="exports/glimmer_${fam}_$(hostname)_$(date +%Y%m%d_%H%M).tar.gz"
 tar -czf "$out" \

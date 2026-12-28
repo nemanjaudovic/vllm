@@ -1,0 +1,1234 @@
+diff --git a/cmake/rocm_rdna_attn.cmake b/cmake/rocm_rdna_attn.cmake
+index 4780847283..b561976a9a 100644
+--- a/cmake/rocm_rdna_attn.cmake
++++ b/cmake/rocm_rdna_attn.cmake
+@@ -54,11 +54,13 @@ static const bool kRegistered = register_${_KERNEL}<
+ endfunction()
+ 
+ # The object libraries, in OUT, of the GPU families with an arch in
+-# VLLM_GPU_ARCHES: Gfx1151 (gfx1151), Gfx1150 (gfx1150, gfx1152, gfx1153) and
+-# Gfx1201 (gfx1200, gfx1201).
++# VLLM_GPU_ARCHES: Gfx1151 (gfx1151), Gfx1100 (RDNA3: gfx1100; its own decode
++# table, the other tables are Gfx1151's), Gfx1150 (gfx1150, gfx1152, gfx1153)
++# and Gfx1201 (gfx1200, gfx1201).
+ function(rdna_attn_targets OUT)
+   set(_TARGETS "")
+-  foreach(_FAMILY_ARCHES "Gfx1151 gfx1151" "Gfx1150 gfx1150 gfx1152 gfx1153"
++  foreach(_FAMILY_ARCHES "Gfx1151 gfx1151" "Gfx1100 gfx1100"
++                         "Gfx1150 gfx1150 gfx1152 gfx1153"
+                          "Gfx1201 gfx1200 gfx1201")
+     separate_arguments(_FAMILY_ARCHES)
+     list(POP_FRONT _FAMILY_ARCHES _FAMILY)
+diff --git a/csrc/rocm/rdna_attn_types.h b/csrc/rocm/rdna_attn_types.h
+index c62414292d..bdcc16bbf1 100644
+--- a/csrc/rocm/rdna_attn_types.h
++++ b/csrc/rocm/rdna_attn_types.h
+@@ -16,15 +16,22 @@ enum class Dtype : int { kFp16 = 0, kBf16 = 1 };
+ 
+ // The GPU families with their own config tables, each built for its archs
+ // only (cmake/rocm_rdna_attn.cmake): gfx1151, with 1536 VGPRs a SIMD lane;
+-// gfx1150, with 1024, whose tables gfx1152 and gfx1153 also use; and RDNA4's
+-// gfx1201, whose tables gfx1200 also uses.
+-enum class Arch : int { kGfx1151 = 0, kGfx1150 = 1, kGfx1201 = 2 };
+-inline constexpr int kNumArches = 3;
++// RDNA3's gfx1100, which has a decode table of its own and uses gfx1151's
++// others; gfx1150, with 1024, whose tables gfx1152 and gfx1153 also use; and
++// RDNA4's gfx1201, whose tables gfx1200 also uses.
++enum class Arch : int {
++  kGfx1151 = 0,
++  kGfx1150 = 1,
++  kGfx1201 = 2,
++  kGfx1100 = 3
++};
++inline constexpr int kNumArches = 4;
+ 
+ // VGPRs a SIMD lane on the family's archs.
+ constexpr int lane_vgprs(Arch a) {
+   switch (a) {
+     case Arch::kGfx1151:
++    case Arch::kGfx1100:
+     case Arch::kGfx1201:
+       return 1536;
+     case Arch::kGfx1150:
+diff --git a/csrc/rocm/rdna_decode_batch_configs.h b/csrc/rocm/rdna_decode_batch_configs.h
+index d62579b2d9..fab07f5ba9 100644
+--- a/csrc/rocm/rdna_decode_batch_configs.h
++++ b/csrc/rocm/rdna_decode_batch_configs.h
+@@ -2044,7 +2044,7 @@ inline constexpr DecodeConfig kGfx1201DecodeBatchConfigs[] = {
+ // The tables, in Arch order.
+ inline constexpr std::span<const DecodeConfig> kDecodeBatchConfigs[] = {
+     kGfx1151DecodeBatchConfigs, kGfx1150DecodeBatchConfigs,
+-    kGfx1201DecodeBatchConfigs};
++    kGfx1201DecodeBatchConfigs, kGfx1151DecodeBatchConfigs};
+ static_assert(std::size(kDecodeBatchConfigs) == kNumArches);
+ 
+ }  // namespace rdna
+diff --git a/csrc/rocm/rdna_decode_configs.h b/csrc/rocm/rdna_decode_configs.h
+index 2da73d5922..845a4a61eb 100644
+--- a/csrc/rocm/rdna_decode_configs.h
++++ b/csrc/rocm/rdna_decode_configs.h
+@@ -711,6 +711,682 @@ inline constexpr DecodeConfig kGfx1151DecodeConfigs[] = {
+     {HeadDim::k512, 32, 4, 0, 8, Dtype::kBf16, 32, 2, 4, 4, 8, 0, 0, 0, 0},
+ };
+ 
++// gfx1100's decode table, tuned on a Radeon PRO W7800.
++inline constexpr DecodeConfig kGfx1100DecodeConfigs[] = {
++    {HeadDim::k64, 14, 2, 0, 1, Dtype::kFp16, 16, 16, 1, 1, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 14, 2, 0, 1, Dtype::kBf16, 16, 16, 1, 1, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 14, 2, 0, 2, Dtype::kFp16, 16, 4, 1, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k64, 14, 2, 0, 2, Dtype::kBf16, 16, 4, 1, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k64, 14, 2, 0, 3, Dtype::kFp16, 16, 5, 1, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k64, 14, 2, 0, 3, Dtype::kBf16, 16, 5, 1, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k64, 14, 2, 0, 4, Dtype::kFp16, 16, 4, 1, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k64, 14, 2, 0, 4, Dtype::kBf16, 16, 4, 1, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k64, 14, 2, 0, 5, Dtype::kFp16, 16, 4, 7, 2, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 14, 2, 0, 5, Dtype::kBf16, 16, 4, 7, 2, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 14, 2, 0, 6, Dtype::kFp16, 16, 4, 7, 2, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 14, 2, 0, 6, Dtype::kBf16, 16, 4, 7, 2, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 14, 2, 0, 7, Dtype::kFp16, 16, 4, 7, 2, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 14, 2, 0, 7, Dtype::kBf16, 16, 4, 7, 2, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 14, 2, 0, 8, Dtype::kFp16, 16, 4, 7, 2, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 14, 2, 0, 8, Dtype::kBf16, 16, 4, 7, 2, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 16, 2, 0, 1, Dtype::kFp16, 16, 16, 1, 1, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 16, 2, 0, 1, Dtype::kBf16, 16, 16, 1, 1, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 16, 2, 0, 2, Dtype::kFp16, 16, 4, 2, 2, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 16, 2, 0, 2, Dtype::kBf16, 16, 4, 2, 2, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 16, 2, 0, 3, Dtype::kFp16, 16, 4, 2, 2, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 16, 2, 0, 3, Dtype::kBf16, 16, 4, 2, 2, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 16, 2, 0, 4, Dtype::kFp16, 16, 4, 2, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k64, 16, 2, 0, 4, Dtype::kBf16, 16, 4, 2, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k64, 16, 2, 0, 5, Dtype::kFp16, 16, 2, 4, 4, 8, 0, 1, 0, 0},
++    {HeadDim::k64, 16, 2, 0, 5, Dtype::kBf16, 16, 2, 4, 4, 8, 0, 1, 0, 0},
++    {HeadDim::k64, 16, 2, 0, 6, Dtype::kFp16, 16, 2, 3, 2, 8, 0, 1, 0, 0},
++    {HeadDim::k64, 16, 2, 0, 6, Dtype::kBf16, 16, 2, 3, 2, 8, 0, 1, 0, 0},
++    {HeadDim::k64, 16, 2, 0, 7, Dtype::kFp16, 16, 2, 4, 1, 8, 0, 1, 0, 0},
++    {HeadDim::k64, 16, 2, 0, 7, Dtype::kBf16, 16, 2, 4, 1, 8, 0, 1, 0, 0},
++    {HeadDim::k64, 16, 2, 0, 8, Dtype::kFp16, 16, 5, 4, 4, 8, 0, 1, 0, 0},
++    {HeadDim::k64, 16, 2, 0, 8, Dtype::kBf16, 16, 5, 4, 4, 8, 0, 1, 0, 0},
++    {HeadDim::k64, 32, 8, 0, 1, Dtype::kFp16, 16, 4, 1, 1, 8, 0, 1, 0, 0},
++    {HeadDim::k64, 32, 8, 0, 1, Dtype::kBf16, 16, 4, 1, 1, 8, 0, 1, 0, 0},
++    {HeadDim::k64, 32, 8, 0, 2, Dtype::kFp16, 16, 1, 1, 1, 8, 0, 1, 0, 0},
++    {HeadDim::k64, 32, 8, 0, 2, Dtype::kBf16, 16, 1, 1, 1, 8, 0, 1, 0, 0},
++    {HeadDim::k64, 32, 8, 0, 3, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k64, 32, 8, 0, 3, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k64, 32, 8, 0, 4, Dtype::kFp16, 16, 1, 1, 1, 8, 0, 1, 0, 0},
++    {HeadDim::k64, 32, 8, 0, 4, Dtype::kBf16, 16, 1, 1, 1, 8, 0, 1, 0, 0},
++    {HeadDim::k64, 32, 8, 0, 5, Dtype::kFp16, 16, 1, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k64, 32, 8, 0, 5, Dtype::kBf16, 16, 1, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k64, 32, 8, 0, 6, Dtype::kFp16, 16, 1, 2, 1, 8, 0, 0, 1, 0},
++    {HeadDim::k64, 32, 8, 0, 6, Dtype::kBf16, 16, 1, 2, 1, 8, 0, 0, 1, 0},
++    {HeadDim::k64, 32, 8, 0, 7, Dtype::kFp16, 16, 1, 2, 1, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 32, 8, 0, 7, Dtype::kBf16, 16, 1, 2, 1, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 32, 8, 0, 8, Dtype::kFp16, 16, 1, 2, 1, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 32, 8, 0, 8, Dtype::kBf16, 16, 1, 2, 1, 4, 0, 1, 0, 0},
++    {HeadDim::k64, 32, 32, 0, 1, Dtype::kFp16, 16, 4, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k64, 32, 32, 0, 1, Dtype::kBf16, 16, 4, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k64, 32, 32, 0, 2, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k64, 32, 32, 0, 2, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k64, 32, 32, 0, 3, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k64, 32, 32, 0, 3, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k64, 32, 32, 0, 4, Dtype::kFp16, 16, 1, 1, 4, 2, 0, 0, 0, 0},
++    {HeadDim::k64, 32, 32, 0, 4, Dtype::kBf16, 16, 1, 1, 4, 2, 0, 0, 0, 0},
++    {HeadDim::k64, 32, 32, 0, 5, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k64, 32, 32, 0, 5, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k64, 32, 32, 0, 6, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k64, 32, 32, 0, 6, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k64, 32, 32, 0, 7, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k64, 32, 32, 0, 7, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k64, 32, 32, 0, 8, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k64, 32, 32, 0, 8, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k96, 32, 32, 0, 1, Dtype::kFp16, 16, 4, 1, 2, 2, 0, 0, 0, 0},
++    {HeadDim::k96, 32, 32, 0, 1, Dtype::kBf16, 16, 4, 1, 2, 2, 0, 0, 0, 0},
++    {HeadDim::k96, 32, 32, 0, 2, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k96, 32, 32, 0, 2, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k96, 32, 32, 0, 3, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k96, 32, 32, 0, 3, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k96, 32, 32, 0, 4, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k96, 32, 32, 0, 4, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k96, 32, 32, 0, 5, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k96, 32, 32, 0, 5, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k96, 32, 32, 0, 6, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k96, 32, 32, 0, 6, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k96, 32, 32, 0, 7, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k96, 32, 32, 0, 7, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k96, 32, 32, 0, 8, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k96, 32, 32, 0, 8, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 0, 0},
++    {HeadDim::k128, 10, 10, 0, 1, Dtype::kFp16, 16, 16, 1, 8, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 10, 10, 0, 1, Dtype::kBf16, 16, 16, 1, 8, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 10, 10, 0, 2, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 10, 10, 0, 2, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 10, 10, 0, 3, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 10, 10, 0, 3, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 10, 10, 0, 4, Dtype::kFp16, 16, 1, 1, 2, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 10, 10, 0, 4, Dtype::kBf16, 16, 1, 1, 2, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 10, 10, 0, 5, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 10, 10, 0, 5, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 10, 10, 0, 6, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 10, 10, 0, 6, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 10, 10, 0, 7, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 10, 10, 0, 7, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 10, 10, 0, 8, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 10, 10, 0, 8, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 2, 0, 1, Dtype::kFp16, 16, 16, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 2, 0, 1, Dtype::kBf16, 16, 16, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 2, 0, 2, Dtype::kFp16, 16, 2, 4, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 2, 0, 2, Dtype::kBf16, 16, 2, 4, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 2, 0, 3, Dtype::kFp16, 16, 2, 4, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 2, 0, 3, Dtype::kBf16, 16, 2, 4, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 2, 0, 4, Dtype::kFp16, 16, 2, 4, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 2, 0, 4, Dtype::kBf16, 16, 2, 4, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 2, 0, 5, Dtype::kFp16, 16, 5, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 2, 0, 5, Dtype::kBf16, 16, 5, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 2, 0, 6, Dtype::kFp16, 16, 3, 3, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 2, 0, 6, Dtype::kBf16, 16, 3, 3, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 2, 0, 7, Dtype::kFp16, 16, 4, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 2, 0, 7, Dtype::kBf16, 16, 4, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 2, 0, 8, Dtype::kFp16, 16, 4, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 2, 0, 8, Dtype::kBf16, 16, 4, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 8, 0, 1, Dtype::kFp16, 16, 8, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 8, 0, 1, Dtype::kBf16, 16, 8, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 8, 0, 2, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 8, 0, 2, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 8, 0, 3, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 8, 0, 3, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 8, 0, 4, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 8, 0, 4, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 8, 0, 5, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 8, 0, 5, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 8, 0, 6, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 8, 0, 6, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 8, 0, 7, Dtype::kFp16, 16, 1, 2, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k128, 16, 8, 0, 7, Dtype::kBf16, 16, 1, 2, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k128, 16, 8, 0, 8, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 16, 8, 0, 8, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 24, 8, 0, 1, Dtype::kFp16, 16, 8, 1, 8, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 24, 8, 0, 1, Dtype::kBf16, 16, 8, 1, 8, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 24, 8, 0, 2, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 24, 8, 0, 2, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 24, 8, 0, 3, Dtype::kFp16, 16, 1, 1, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 24, 8, 0, 3, Dtype::kBf16, 16, 1, 1, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 24, 8, 0, 4, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 24, 8, 0, 4, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 24, 8, 0, 5, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 24, 8, 0, 5, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 24, 8, 0, 6, Dtype::kFp16, 16, 1, 3, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 24, 8, 0, 6, Dtype::kBf16, 16, 1, 3, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 24, 8, 0, 7, Dtype::kFp16, 16, 1, 3, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 24, 8, 0, 7, Dtype::kBf16, 16, 1, 3, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 24, 8, 0, 8, Dtype::kFp16, 16, 1, 3, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 24, 8, 0, 8, Dtype::kBf16, 16, 1, 3, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 28, 4, 0, 1, Dtype::kFp16, 16, 8, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 28, 4, 0, 1, Dtype::kBf16, 16, 8, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 28, 4, 0, 2, Dtype::kFp16, 16, 2, 1, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 28, 4, 0, 2, Dtype::kBf16, 16, 2, 1, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 28, 4, 0, 3, Dtype::kFp16, 16, 3, 1, 4, 4, 2, 0, 1, 0},
++    {HeadDim::k128, 28, 4, 0, 3, Dtype::kBf16, 16, 3, 1, 4, 4, 2, 0, 1, 0},
++    {HeadDim::k128, 28, 4, 0, 4, Dtype::kFp16, 16, 5, 1, 1, 4, 2, 0, 0, 0},
++    {HeadDim::k128, 28, 4, 0, 4, Dtype::kBf16, 16, 5, 1, 1, 4, 2, 0, 0, 0},
++    {HeadDim::k128, 28, 4, 0, 5, Dtype::kFp16, 16, 2, 7, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 28, 4, 0, 5, Dtype::kBf16, 16, 2, 7, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 28, 4, 0, 6, Dtype::kFp16, 16, 2, 7, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 28, 4, 0, 6, Dtype::kBf16, 16, 2, 7, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 28, 4, 0, 7, Dtype::kFp16, 16, 2, 7, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 28, 4, 0, 7, Dtype::kBf16, 16, 2, 7, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 28, 4, 0, 8, Dtype::kFp16, 16, 2, 7, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 28, 4, 0, 8, Dtype::kBf16, 16, 2, 7, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 2, 0, 1, Dtype::kFp16, 16, 8, 4, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 2, 0, 1, Dtype::kBf16, 16, 8, 4, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 2, 0, 2, Dtype::kFp16, 16, 2, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 2, 0, 2, Dtype::kBf16, 16, 2, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 2, 0, 3, Dtype::kFp16, 16, 3, 3, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 2, 0, 3, Dtype::kBf16, 16, 3, 3, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 2, 0, 4, Dtype::kFp16, 16, 4, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 2, 0, 4, Dtype::kBf16, 16, 4, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 2, 0, 5, Dtype::kFp16, 16, 4, 5, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 2, 0, 5, Dtype::kBf16, 16, 4, 5, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 2, 0, 6, Dtype::kFp16, 16, 5, 6, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 2, 0, 6, Dtype::kBf16, 16, 5, 6, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 2, 0, 7, Dtype::kFp16, 16, 4, 8, 4, 4, 0, 0, 0, 0},
++    {HeadDim::k128, 32, 2, 0, 7, Dtype::kBf16, 16, 4, 8, 4, 4, 0, 0, 0, 0},
++    {HeadDim::k128, 32, 2, 0, 8, Dtype::kFp16, 16, 5, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k128, 32, 2, 0, 8, Dtype::kBf16, 16, 5, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k128, 32, 4, 0, 1, Dtype::kFp16, 16, 8, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 4, 0, 1, Dtype::kBf16, 16, 8, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 4, 0, 2, Dtype::kFp16, 16, 1, 4, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 4, 0, 2, Dtype::kBf16, 16, 1, 4, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 4, 0, 3, Dtype::kFp16, 16, 1, 4, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 4, 0, 3, Dtype::kBf16, 16, 1, 4, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 4, 0, 4, Dtype::kFp16, 16, 1, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k128, 32, 4, 0, 4, Dtype::kBf16, 16, 1, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k128, 32, 4, 0, 5, Dtype::kFp16, 16, 2, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 4, 0, 5, Dtype::kBf16, 16, 2, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 4, 0, 6, Dtype::kFp16, 16, 2, 4, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 4, 0, 6, Dtype::kBf16, 16, 2, 4, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 4, 0, 7, Dtype::kFp16, 16, 2, 4, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 4, 0, 7, Dtype::kBf16, 16, 2, 4, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 4, 0, 8, Dtype::kFp16, 16, 1, 4, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 4, 0, 8, Dtype::kBf16, 16, 1, 4, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 8, 0, 1, Dtype::kFp16, 16, 8, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 8, 0, 1, Dtype::kBf16, 16, 8, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 8, 0, 2, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 8, 0, 2, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 8, 0, 3, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 8, 0, 3, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 8, 0, 4, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 8, 0, 4, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 8, 0, 5, Dtype::kFp16, 16, 1, 4, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 8, 0, 5, Dtype::kBf16, 16, 1, 4, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 8, 0, 6, Dtype::kFp16, 16, 1, 4, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 8, 0, 6, Dtype::kBf16, 16, 1, 4, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 8, 0, 7, Dtype::kFp16, 16, 1, 4, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 8, 0, 7, Dtype::kBf16, 16, 1, 4, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 8, 0, 8, Dtype::kFp16, 16, 1, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 8, 0, 8, Dtype::kBf16, 16, 1, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 32, 0, 1, Dtype::kFp16, 16, 4, 1, 8, 2, 0, 0, 0, 0},
++    {HeadDim::k128, 32, 32, 0, 1, Dtype::kBf16, 16, 4, 1, 8, 2, 0, 0, 0, 0},
++    {HeadDim::k128, 32, 32, 0, 2, Dtype::kFp16, 16, 1, 1, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k128, 32, 32, 0, 2, Dtype::kBf16, 16, 1, 1, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k128, 32, 32, 0, 3, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 32, 0, 3, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 32, 0, 4, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 32, 0, 4, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 32, 0, 5, Dtype::kFp16, 16, 1, 1, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k128, 32, 32, 0, 5, Dtype::kBf16, 16, 1, 1, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k128, 32, 32, 0, 6, Dtype::kFp16, 16, 1, 1, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k128, 32, 32, 0, 6, Dtype::kBf16, 16, 1, 1, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k128, 32, 32, 0, 7, Dtype::kFp16, 16, 1, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 32, 0, 7, Dtype::kBf16, 16, 1, 1, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 32, 32, 0, 8, Dtype::kFp16, 16, 1, 1, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k128, 32, 32, 0, 8, Dtype::kBf16, 16, 1, 1, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k128, 40, 8, 0, 1, Dtype::kFp16, 16, 8, 1, 8, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 40, 8, 0, 1, Dtype::kBf16, 16, 8, 1, 8, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 40, 8, 0, 2, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 40, 8, 0, 2, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 40, 8, 0, 3, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 40, 8, 0, 3, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k128, 40, 8, 0, 4, Dtype::kFp16, 16, 1, 5, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 40, 8, 0, 4, Dtype::kBf16, 16, 1, 5, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 40, 8, 0, 5, Dtype::kFp16, 16, 1, 5, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 40, 8, 0, 5, Dtype::kBf16, 16, 1, 5, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 40, 8, 0, 6, Dtype::kFp16, 16, 1, 5, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 40, 8, 0, 6, Dtype::kBf16, 16, 1, 5, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 40, 8, 0, 7, Dtype::kFp16, 16, 1, 5, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 40, 8, 0, 7, Dtype::kBf16, 16, 1, 5, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 40, 8, 0, 8, Dtype::kFp16, 16, 1, 5, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k128, 40, 8, 0, 8, Dtype::kBf16, 16, 1, 5, 1, 2, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 1, 0, 1, Dtype::kFp16, 16, 16, 1, 1, 4, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 1, 0, 1, Dtype::kBf16, 16, 16, 1, 1, 4, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 1, 0, 2, Dtype::kFp16, 16, 8, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 0, 2, Dtype::kBf16, 16, 8, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 0, 3, Dtype::kFp16, 16, 8, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 1, 0, 3, Dtype::kBf16, 16, 8, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 1, 0, 4, Dtype::kFp16, 16, 8, 2, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 8, 1, 0, 4, Dtype::kBf16, 16, 8, 2, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 8, 1, 0, 5, Dtype::kFp16, 16, 8, 4, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k256, 8, 1, 0, 5, Dtype::kBf16, 16, 8, 4, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k256, 8, 1, 0, 6, Dtype::kFp16, 16, 8, 4, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k256, 8, 1, 0, 6, Dtype::kBf16, 16, 8, 4, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k256, 8, 1, 0, 7, Dtype::kFp16, 16, 8, 4, 1, 8, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 0, 7, Dtype::kBf16, 16, 8, 4, 1, 8, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 0, 8, Dtype::kFp16, 16, 8, 4, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k256, 8, 1, 0, 8, Dtype::kBf16, 16, 8, 4, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 1, Dtype::kFp16, 16, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 1, 512, 1, Dtype::kFp16, 32, 4, 1, 2, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 1, 512, 1, Dtype::kBf16, 16, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 1, 512, 1, Dtype::kBf16, 32, 4, 1, 2, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 1, 512, 2, Dtype::kFp16, 16, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 1, 512, 2, Dtype::kFp16, 32, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 1, 512, 2, Dtype::kBf16, 16, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 1, 512, 2, Dtype::kBf16, 32, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 1, 512, 3, Dtype::kFp16, 16, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 1, 512, 3, Dtype::kFp16, 32, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 1, 512, 3, Dtype::kBf16, 16, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 1, 512, 3, Dtype::kBf16, 32, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 1, 512, 4, Dtype::kFp16, 16, 5, 4, 1, 8, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 4, Dtype::kFp16, 32, 5, 4, 1, 8, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 4, Dtype::kBf16, 16, 5, 4, 1, 8, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 4, Dtype::kBf16, 32, 5, 4, 1, 8, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 5, Dtype::kFp16, 16, 8, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 5, Dtype::kFp16, 32, 8, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 5, Dtype::kBf16, 16, 8, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 5, Dtype::kBf16, 32, 8, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 6, Dtype::kFp16, 16, 8, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 6, Dtype::kFp16, 32, 8, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 6, Dtype::kBf16, 16, 8, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 6, Dtype::kBf16, 32, 8, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 7, Dtype::kFp16, 16, 8, 4, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 7, Dtype::kFp16, 32, 8, 4, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 7, Dtype::kBf16, 16, 8, 4, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 7, Dtype::kBf16, 32, 8, 4, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 8, Dtype::kFp16, 16, 8, 4, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 8, Dtype::kFp16, 32, 8, 4, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 8, Dtype::kBf16, 16, 8, 4, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 1, 512, 8, Dtype::kBf16, 32, 8, 4, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 0, 1, Dtype::kFp16, 16, 8, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 2, 0, 1, Dtype::kFp16, 544, 8, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 2, 0, 1, Dtype::kBf16, 16, 8, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 2, 0, 1, Dtype::kBf16, 544, 8, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 2, 0, 2, Dtype::kFp16, 16, 4, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 2, 0, 2, Dtype::kFp16, 544, 4, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 2, 0, 2, Dtype::kBf16, 16, 4, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 2, 0, 2, Dtype::kBf16, 544, 4, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 2, 0, 3, Dtype::kFp16, 16, 3, 2, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 3, Dtype::kFp16, 544, 3, 2, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 3, Dtype::kBf16, 16, 3, 2, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 3, Dtype::kBf16, 544, 3, 2, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 4, Dtype::kFp16, 16, 3, 2, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 4, Dtype::kFp16, 544, 3, 2, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 4, Dtype::kBf16, 16, 3, 2, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 4, Dtype::kBf16, 544, 3, 2, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 5, Dtype::kFp16, 16, 4, 4, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 5, Dtype::kFp16, 544, 4, 4, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 5, Dtype::kBf16, 16, 4, 4, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 5, Dtype::kBf16, 544, 4, 4, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 6, Dtype::kFp16, 16, 5, 2, 1, 8, 4, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 6, Dtype::kFp16, 544, 5, 2, 1, 8, 4, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 6, Dtype::kBf16, 16, 5, 2, 1, 8, 4, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 6, Dtype::kBf16, 544, 5, 2, 1, 8, 4, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 7, Dtype::kFp16, 16, 4, 4, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 7, Dtype::kFp16, 544, 4, 4, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 7, Dtype::kBf16, 16, 4, 4, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 7, Dtype::kBf16, 544, 4, 4, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 2, 0, 8, Dtype::kFp16, 16, 8, 2, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 8, 2, 0, 8, Dtype::kFp16, 544, 8, 2, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 8, 2, 0, 8, Dtype::kBf16, 16, 8, 2, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 8, 2, 0, 8, Dtype::kBf16, 544, 8, 2, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 1, Dtype::kFp16, 16, 8, 1, 8, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 2, 512, 1, Dtype::kFp16, 32, 8, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 2, 512, 1, Dtype::kBf16, 16, 8, 1, 8, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 2, 512, 1, Dtype::kBf16, 32, 8, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 2, 512, 2, Dtype::kFp16, 16, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 2, 512, 2, Dtype::kFp16, 32, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 2, 512, 2, Dtype::kBf16, 16, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 2, 512, 2, Dtype::kBf16, 32, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 2, 512, 3, Dtype::kFp16, 16, 5, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 3, Dtype::kFp16, 32, 5, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 3, Dtype::kBf16, 16, 5, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 3, Dtype::kBf16, 32, 5, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 4, Dtype::kFp16, 16, 5, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 4, Dtype::kFp16, 32, 5, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 4, Dtype::kBf16, 16, 5, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 4, Dtype::kBf16, 32, 5, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 5, Dtype::kFp16, 16, 5, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 5, Dtype::kFp16, 32, 5, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 5, Dtype::kBf16, 16, 5, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 5, Dtype::kBf16, 32, 5, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 6, Dtype::kFp16, 16, 5, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 6, Dtype::kFp16, 32, 5, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 6, Dtype::kBf16, 16, 5, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 6, Dtype::kBf16, 32, 5, 4, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 7, Dtype::kFp16, 16, 5, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 7, Dtype::kFp16, 32, 5, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 7, Dtype::kBf16, 16, 5, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 7, Dtype::kBf16, 32, 5, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 8, Dtype::kFp16, 16, 5, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 8, Dtype::kFp16, 32, 5, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 8, Dtype::kBf16, 16, 5, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 2, 512, 8, Dtype::kBf16, 32, 5, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 0, 1, Dtype::kFp16, 16, 8, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 4, 0, 1, Dtype::kBf16, 16, 8, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 4, 0, 2, Dtype::kFp16, 16, 2, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 4, 0, 2, Dtype::kBf16, 16, 2, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 4, 0, 3, Dtype::kFp16, 16, 2, 1, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 4, 0, 3, Dtype::kBf16, 16, 2, 1, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 4, 0, 4, Dtype::kFp16, 16, 2, 1, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 4, 0, 4, Dtype::kBf16, 16, 2, 1, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 4, 0, 5, Dtype::kFp16, 16, 2, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 0, 5, Dtype::kBf16, 16, 2, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 0, 6, Dtype::kFp16, 16, 2, 1, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 4, 0, 6, Dtype::kBf16, 16, 2, 1, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 4, 0, 7, Dtype::kFp16, 16, 2, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 0, 7, Dtype::kBf16, 16, 2, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 0, 8, Dtype::kFp16, 16, 2, 2, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 4, 0, 8, Dtype::kBf16, 16, 2, 2, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 4, 1024, 1, Dtype::kFp16, 16, 8, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 4, 1024, 1, Dtype::kBf16, 16, 8, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 4, 1024, 2, Dtype::kFp16, 16, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 4, 1024, 2, Dtype::kBf16, 16, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 4, 1024, 3, Dtype::kFp16, 16, 2, 2, 4, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 1024, 3, Dtype::kBf16, 16, 2, 2, 4, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 1024, 4, Dtype::kFp16, 16, 2, 2, 4, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 1024, 4, Dtype::kBf16, 16, 2, 2, 4, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 1024, 5, Dtype::kFp16, 16, 2, 2, 4, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 1024, 5, Dtype::kBf16, 16, 2, 2, 4, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 1024, 6, Dtype::kFp16, 16, 2, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 1024, 6, Dtype::kBf16, 16, 2, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 1024, 7, Dtype::kFp16, 16, 2, 2, 4, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 1024, 7, Dtype::kBf16, 16, 2, 2, 4, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 1024, 8, Dtype::kFp16, 16, 4, 2, 4, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 1024, 8, Dtype::kBf16, 16, 4, 2, 4, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 4096, 1, Dtype::kFp16, 16, 8, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 4, 4096, 1, Dtype::kBf16, 16, 8, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 4, 4096, 2, Dtype::kFp16, 16, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 4, 4096, 2, Dtype::kBf16, 16, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k256, 8, 4, 4096, 3, Dtype::kFp16, 16, 3, 1, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 8, 4, 4096, 3, Dtype::kBf16, 16, 3, 1, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 8, 4, 4096, 4, Dtype::kFp16, 16, 2, 2, 4, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 4096, 4, Dtype::kBf16, 16, 2, 2, 4, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 4096, 5, Dtype::kFp16, 16, 2, 2, 4, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 4096, 5, Dtype::kBf16, 16, 2, 2, 4, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 4096, 6, Dtype::kFp16, 16, 2, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 4096, 6, Dtype::kBf16, 16, 2, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 4096, 7, Dtype::kFp16, 16, 2, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 4096, 7, Dtype::kBf16, 16, 2, 2, 2, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 8, 4, 4096, 8, Dtype::kFp16, 16, 2, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 8, 4, 4096, 8, Dtype::kBf16, 16, 2, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 1, Dtype::kFp16, 16, 16, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 1, Dtype::kFp16, 1056, 16, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 1, Dtype::kBf16, 16, 16, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 1, Dtype::kBf16, 1056, 16, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 2, Dtype::kFp16, 16, 3, 2, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 2, Dtype::kFp16, 1056, 3, 2, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 2, Dtype::kBf16, 16, 3, 2, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 2, Dtype::kBf16, 1056, 3, 2, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 3, Dtype::kFp16, 16, 5, 2, 1, 8, 4, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 3, Dtype::kFp16, 1056, 5, 2, 1, 8, 4, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 3, Dtype::kBf16, 16, 5, 2, 1, 8, 4, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 3, Dtype::kBf16, 1056, 5, 2, 1, 8, 4, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 4, Dtype::kFp16, 16, 8, 2, 1, 4, 2, 0, 0, 0},
++    {HeadDim::k256, 16, 2, 0, 4, Dtype::kFp16, 1056, 8, 2, 1, 4, 2, 0, 0, 0},
++    {HeadDim::k256, 16, 2, 0, 4, Dtype::kBf16, 16, 8, 2, 1, 4, 2, 0, 0, 0},
++    {HeadDim::k256, 16, 2, 0, 4, Dtype::kBf16, 1056, 8, 2, 1, 4, 2, 0, 0, 0},
++    {HeadDim::k256, 16, 2, 0, 5, Dtype::kFp16, 16, 5, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 5, Dtype::kFp16, 1056, 5, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 5, Dtype::kBf16, 16, 5, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 5, Dtype::kBf16, 1056, 5, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 6, Dtype::kFp16, 16, 3, 3, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 6, Dtype::kFp16, 1056, 3, 3, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 6, Dtype::kBf16, 16, 3, 3, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 6, Dtype::kBf16, 1056, 3, 3, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 2, 0, 7, Dtype::kFp16, 16, 5, 4, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 16, 2, 0, 7, Dtype::kFp16, 1056, 5, 4, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 16, 2, 0, 7, Dtype::kBf16, 16, 5, 4, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 16, 2, 0, 7, Dtype::kBf16, 1056, 5, 4, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 16, 2, 0, 8, Dtype::kFp16, 16, 5, 4, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 16, 2, 0, 8, Dtype::kFp16, 1056, 5, 4, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 16, 2, 0, 8, Dtype::kBf16, 16, 5, 4, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 16, 2, 0, 8, Dtype::kBf16, 1056, 5, 4, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 16, 4, 0, 1, Dtype::kFp16, 16, 8, 1, 2, 4, 0, 0, 0, 1},
++    {HeadDim::k256, 16, 4, 0, 1, Dtype::kFp16, 528, 8, 1, 1, 4, 0, 0, 0, 1},
++    {HeadDim::k256, 16, 4, 0, 1, Dtype::kBf16, 16, 8, 1, 2, 4, 0, 0, 0, 1},
++    {HeadDim::k256, 16, 4, 0, 1, Dtype::kBf16, 528, 8, 1, 1, 4, 0, 0, 0, 1},
++    {HeadDim::k256, 16, 4, 0, 2, Dtype::kFp16, 16, 2, 1, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 4, 0, 2, Dtype::kFp16, 528, 2, 1, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 4, 0, 2, Dtype::kBf16, 16, 2, 1, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 4, 0, 2, Dtype::kBf16, 528, 2, 1, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 4, 0, 3, Dtype::kFp16, 16, 2, 1, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 4, 0, 3, Dtype::kFp16, 528, 2, 1, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 4, 0, 3, Dtype::kBf16, 16, 2, 1, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 4, 0, 3, Dtype::kBf16, 528, 2, 1, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 4, 0, 4, Dtype::kFp16, 16, 2, 1, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 4, 0, 4, Dtype::kFp16, 528, 2, 1, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 4, 0, 4, Dtype::kBf16, 16, 2, 1, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 4, 0, 4, Dtype::kBf16, 528, 2, 1, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 4, 0, 5, Dtype::kFp16, 16, 2, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 16, 4, 0, 5, Dtype::kFp16, 528, 2, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 16, 4, 0, 5, Dtype::kBf16, 16, 2, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 16, 4, 0, 5, Dtype::kBf16, 528, 2, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 16, 4, 0, 6, Dtype::kFp16, 16, 2, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 4, 0, 6, Dtype::kFp16, 528, 2, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 4, 0, 6, Dtype::kBf16, 16, 2, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 4, 0, 6, Dtype::kBf16, 528, 2, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 4, 0, 7, Dtype::kFp16, 16, 2, 2, 1, 8, 4, 1, 0, 0},
++    {HeadDim::k256, 16, 4, 0, 7, Dtype::kFp16, 528, 2, 2, 1, 8, 4, 1, 0, 0},
++    {HeadDim::k256, 16, 4, 0, 7, Dtype::kBf16, 16, 2, 2, 1, 8, 4, 1, 0, 0},
++    {HeadDim::k256, 16, 4, 0, 7, Dtype::kBf16, 528, 2, 2, 1, 8, 4, 1, 0, 0},
++    {HeadDim::k256, 16, 4, 0, 8, Dtype::kFp16, 16, 2, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 4, 0, 8, Dtype::kFp16, 528, 2, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 4, 0, 8, Dtype::kBf16, 16, 2, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 4, 0, 8, Dtype::kBf16, 528, 2, 4, 4, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 8, 0, 1, Dtype::kFp16, 16, 8, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 8, 0, 1, Dtype::kBf16, 16, 8, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 8, 0, 2, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 8, 0, 2, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 8, 0, 3, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 8, 0, 3, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 8, 0, 4, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 8, 0, 4, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 8, 0, 5, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 8, 0, 5, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 8, 0, 6, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 8, 0, 6, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 8, 0, 7, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 8, 0, 7, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 8, 0, 8, Dtype::kFp16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 8, 0, 8, Dtype::kBf16, 16, 1, 1, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 8, 1024, 1, Dtype::kFp16, 16, 4, 1, 8, 4, 0, 0, 0, 1},
++    {HeadDim::k256, 16, 8, 1024, 1, Dtype::kBf16, 16, 4, 1, 8, 4, 0, 0, 0, 1},
++    {HeadDim::k256, 16, 8, 1024, 2, Dtype::kFp16, 16, 1, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 8, 1024, 2, Dtype::kBf16, 16, 1, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k256, 16, 8, 1024, 3, Dtype::kFp16, 16, 1, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 16, 8, 1024, 3, Dtype::kBf16, 16, 1, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 16, 8, 1024, 4, Dtype::kFp16, 16, 1, 1, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 16, 8, 1024, 4, Dtype::kBf16, 16, 1, 1, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 16, 8, 1024, 5, Dtype::kFp16, 16, 1, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 16, 8, 1024, 5, Dtype::kBf16, 16, 1, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 16, 8, 1024, 6, Dtype::kFp16, 16, 1, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 16, 8, 1024, 6, Dtype::kBf16, 16, 1, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 16, 8, 1024, 7, Dtype::kFp16, 16, 1, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 16, 8, 1024, 7, Dtype::kBf16, 16, 1, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 16, 8, 1024, 8, Dtype::kFp16, 16, 1, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 16, 8, 1024, 8, Dtype::kBf16, 16, 1, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 1, Dtype::kFp16, 16, 5, 1, 1, 4, 0, 0, 0, 1},
++    {HeadDim::k256, 24, 4, 0, 1, Dtype::kFp16, 784, 5, 1, 1, 4, 0, 0, 0, 1},
++    {HeadDim::k256, 24, 4, 0, 1, Dtype::kBf16, 16, 5, 1, 1, 4, 0, 0, 0, 1},
++    {HeadDim::k256, 24, 4, 0, 1, Dtype::kBf16, 784, 5, 1, 1, 4, 0, 0, 0, 1},
++    {HeadDim::k256, 24, 4, 0, 2, Dtype::kFp16, 16, 2, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 2, Dtype::kFp16, 784, 2, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 2, Dtype::kBf16, 16, 2, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 2, Dtype::kBf16, 784, 2, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 3, Dtype::kFp16, 16, 2, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 3, Dtype::kFp16, 784, 2, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 3, Dtype::kBf16, 16, 2, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 3, Dtype::kBf16, 784, 2, 2, 1, 4, 4, 1, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 4, Dtype::kFp16, 16, 4, 2, 4, 2, 0, 0, 1, 0},
++    {HeadDim::k256, 24, 4, 0, 4, Dtype::kFp16, 784, 4, 2, 4, 2, 0, 0, 1, 0},
++    {HeadDim::k256, 24, 4, 0, 4, Dtype::kBf16, 16, 4, 2, 4, 2, 0, 0, 1, 0},
++    {HeadDim::k256, 24, 4, 0, 4, Dtype::kBf16, 784, 4, 2, 4, 2, 0, 0, 1, 0},
++    {HeadDim::k256, 24, 4, 0, 5, Dtype::kFp16, 16, 5, 2, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 5, Dtype::kFp16, 784, 5, 2, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 5, Dtype::kBf16, 16, 5, 2, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 5, Dtype::kBf16, 784, 5, 2, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 6, Dtype::kFp16, 16, 3, 3, 4, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 6, Dtype::kFp16, 784, 3, 3, 4, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 6, Dtype::kBf16, 16, 3, 3, 4, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 6, Dtype::kBf16, 784, 3, 3, 4, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 7, Dtype::kFp16, 16, 3, 3, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 7, Dtype::kFp16, 784, 3, 3, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 7, Dtype::kBf16, 16, 3, 3, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 7, Dtype::kBf16, 784, 3, 3, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 8, Dtype::kFp16, 16, 3, 3, 4, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 8, Dtype::kFp16, 784, 3, 3, 4, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 8, Dtype::kBf16, 16, 3, 3, 4, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 24, 4, 0, 8, Dtype::kBf16, 784, 3, 3, 4, 4, 0, 0, 0, 0},
++    {HeadDim::k256, 32, 16, 1024, 1, Dtype::kFp16, 16, 8, 1, 1, 4, 4, 0, 0, 0},
++    {HeadDim::k256, 32, 16, 1024, 1, Dtype::kBf16, 16, 8, 1, 1, 4, 4, 0, 0, 0},
++    {HeadDim::k256, 32, 16, 1024, 2, Dtype::kFp16, 16, 1, 1, 2, 4, 4, 0, 0, 0},
++    {HeadDim::k256, 32, 16, 1024, 2, Dtype::kBf16, 16, 1, 1, 2, 4, 4, 0, 0, 0},
++    {HeadDim::k256, 32, 16, 1024, 3, Dtype::kFp16, 16, 1, 1, 1, 4, 4, 0, 0, 0},
++    {HeadDim::k256, 32, 16, 1024, 3, Dtype::kBf16, 16, 1, 1, 1, 4, 4, 0, 0, 0},
++    {HeadDim::k256, 32, 16, 1024, 4, Dtype::kFp16, 16, 1, 1, 2, 2, 0, 0, 1, 0},
++    {HeadDim::k256, 32, 16, 1024, 4, Dtype::kBf16, 16, 1, 1, 2, 2, 0, 0, 1, 0},
++    {HeadDim::k256, 32, 16, 1024, 5, Dtype::kFp16, 16, 1, 1, 1, 4, 4, 0, 0, 0},
++    {HeadDim::k256, 32, 16, 1024, 5, Dtype::kBf16, 16, 1, 1, 1, 4, 4, 0, 0, 0},
++    {HeadDim::k256, 32, 16, 1024, 6, Dtype::kFp16, 16, 1, 1, 1, 4, 4, 0, 0, 0},
++    {HeadDim::k256, 32, 16, 1024, 6, Dtype::kBf16, 16, 1, 1, 1, 4, 4, 0, 0, 0},
++    {HeadDim::k256, 32, 16, 1024, 7, Dtype::kFp16, 16, 1, 1, 1, 4, 4, 0, 0, 0},
++    {HeadDim::k256, 32, 16, 1024, 7, Dtype::kBf16, 16, 1, 1, 1, 4, 4, 0, 0, 0},
++    {HeadDim::k256, 32, 16, 1024, 8, Dtype::kFp16, 16, 1, 1, 1, 4, 4, 0, 0, 0},
++    {HeadDim::k256, 32, 16, 1024, 8, Dtype::kBf16, 16, 1, 1, 1, 4, 4, 0, 0, 0},
++    {HeadDim::k512, 8, 1, 0, 1, Dtype::kFp16, 16, 4, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k512, 8, 1, 0, 1, Dtype::kBf16, 16, 4, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k512, 8, 1, 0, 2, Dtype::kFp16, 16, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k512, 8, 1, 0, 2, Dtype::kBf16, 16, 5, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k512, 8, 1, 0, 3, Dtype::kFp16, 16, 8, 2, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 8, 1, 0, 3, Dtype::kBf16, 16, 8, 2, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 8, 1, 0, 4, Dtype::kFp16, 16, 8, 2, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 8, 1, 0, 4, Dtype::kBf16, 16, 8, 2, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 8, 1, 0, 5, Dtype::kFp16, 16, 8, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 8, 1, 0, 5, Dtype::kBf16, 16, 8, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 8, 1, 0, 6, Dtype::kFp16, 16, 8, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 8, 1, 0, 6, Dtype::kBf16, 16, 8, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 8, 1, 0, 7, Dtype::kFp16, 16, 8, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 8, 1, 0, 7, Dtype::kBf16, 16, 8, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 8, 1, 0, 8, Dtype::kFp16, 16, 8, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 8, 1, 0, 8, Dtype::kBf16, 16, 8, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 8, 2, 0, 1, Dtype::kFp16, 16, 8, 1, 8, 4, 0, 0, 0, 1},
++    {HeadDim::k512, 8, 2, 0, 1, Dtype::kBf16, 16, 8, 1, 8, 4, 0, 0, 0, 1},
++    {HeadDim::k512, 8, 2, 0, 2, Dtype::kFp16, 16, 2, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k512, 8, 2, 0, 2, Dtype::kBf16, 16, 2, 1, 1, 8, 0, 0, 0, 1},
++    {HeadDim::k512, 8, 2, 0, 3, Dtype::kFp16, 16, 4, 2, 2, 8, 8, 1, 0, 0},
++    {HeadDim::k512, 8, 2, 0, 3, Dtype::kBf16, 16, 4, 2, 2, 8, 8, 1, 0, 0},
++    {HeadDim::k512, 8, 2, 0, 4, Dtype::kFp16, 16, 4, 2, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 8, 2, 0, 4, Dtype::kBf16, 16, 4, 2, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 8, 2, 0, 5, Dtype::kFp16, 16, 4, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 8, 2, 0, 5, Dtype::kBf16, 16, 4, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 8, 2, 0, 6, Dtype::kFp16, 16, 4, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 8, 2, 0, 6, Dtype::kBf16, 16, 4, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 8, 2, 0, 7, Dtype::kFp16, 16, 4, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 8, 2, 0, 7, Dtype::kBf16, 16, 4, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 8, 2, 0, 8, Dtype::kFp16, 16, 5, 2, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 8, 2, 0, 8, Dtype::kBf16, 16, 5, 2, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 1, 0, 1, Dtype::kFp16, 16, 16, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 1, 0, 1, Dtype::kFp16, 64, 16, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 1, 0, 1, Dtype::kBf16, 16, 16, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 1, 0, 1, Dtype::kBf16, 64, 16, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 1, 0, 2, Dtype::kFp16, 16, 8, 2, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 2, Dtype::kFp16, 64, 8, 2, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 2, Dtype::kBf16, 16, 8, 2, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 2, Dtype::kBf16, 64, 8, 2, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 3, Dtype::kFp16, 16, 8, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 3, Dtype::kFp16, 64, 8, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 3, Dtype::kBf16, 16, 8, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 3, Dtype::kBf16, 64, 8, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 4, Dtype::kFp16, 16, 8, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 4, Dtype::kFp16, 64, 8, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 4, Dtype::kBf16, 16, 8, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 4, Dtype::kBf16, 64, 8, 4, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 5, Dtype::kFp16, 16, 8, 5, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 5, Dtype::kFp16, 64, 8, 5, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 5, Dtype::kBf16, 16, 8, 5, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 5, Dtype::kBf16, 64, 8, 5, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 6, Dtype::kFp16, 16, 8, 6, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 6, Dtype::kFp16, 64, 8, 6, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 6, Dtype::kBf16, 16, 8, 6, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 6, Dtype::kBf16, 64, 8, 6, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 7, Dtype::kFp16, 16, 8, 7, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 7, Dtype::kFp16, 64, 8, 7, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 7, Dtype::kBf16, 16, 8, 7, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 7, Dtype::kBf16, 64, 8, 7, 2, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 8, Dtype::kFp16, 16, 5, 8, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 8, Dtype::kFp16, 64, 5, 8, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 8, Dtype::kBf16, 16, 5, 8, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 1, 0, 8, Dtype::kBf16, 64, 5, 8, 1, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 2, 0, 1, Dtype::kFp16, 16, 16, 1, 8, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 1, Dtype::kFp16, 32, 16, 1, 8, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 1, Dtype::kBf16, 16, 16, 1, 8, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 1, Dtype::kBf16, 32, 16, 1, 8, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 2, Dtype::kFp16, 16, 4, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 2, Dtype::kFp16, 32, 4, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 2, Dtype::kBf16, 16, 4, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 2, Dtype::kBf16, 32, 4, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 3, Dtype::kFp16, 16, 4, 2, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 3, Dtype::kFp16, 32, 4, 2, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 3, Dtype::kBf16, 16, 4, 2, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 3, Dtype::kBf16, 32, 4, 2, 2, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 4, Dtype::kFp16, 16, 4, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 4, Dtype::kFp16, 32, 4, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 4, Dtype::kBf16, 16, 4, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 4, Dtype::kBf16, 32, 4, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 5, Dtype::kFp16, 16, 5, 4, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 5, Dtype::kFp16, 32, 5, 4, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 5, Dtype::kBf16, 16, 5, 4, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 5, Dtype::kBf16, 32, 5, 4, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 6, Dtype::kFp16, 16, 5, 4, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 6, Dtype::kFp16, 32, 5, 4, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 6, Dtype::kBf16, 16, 5, 4, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 6, Dtype::kBf16, 32, 5, 4, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 16, 2, 0, 7, Dtype::kFp16, 16, 5, 4, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 2, 0, 7, Dtype::kFp16, 32, 5, 4, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 2, 0, 7, Dtype::kBf16, 16, 5, 4, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 2, 0, 7, Dtype::kBf16, 32, 5, 4, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 2, 0, 8, Dtype::kFp16, 16, 5, 4, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 2, 0, 8, Dtype::kFp16, 32, 5, 4, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 2, 0, 8, Dtype::kBf16, 16, 5, 4, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 16, 2, 0, 8, Dtype::kBf16, 32, 5, 4, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 1, Dtype::kFp16, 16, 16, 1, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 1, Dtype::kFp16, 32, 16, 1, 8, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 1, Dtype::kBf16, 16, 16, 1, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 1, Dtype::kBf16, 32, 16, 1, 8, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 2, Dtype::kFp16, 16, 2, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 32, 4, 0, 2, Dtype::kFp16, 32, 2, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 32, 4, 0, 2, Dtype::kBf16, 16, 2, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 32, 4, 0, 2, Dtype::kBf16, 32, 2, 2, 1, 4, 0, 0, 1, 0},
++    {HeadDim::k512, 32, 4, 0, 3, Dtype::kFp16, 16, 2, 2, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 3, Dtype::kFp16, 32, 2, 2, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 3, Dtype::kBf16, 16, 2, 2, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 3, Dtype::kBf16, 32, 2, 2, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 4, Dtype::kFp16, 16, 2, 2, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 4, Dtype::kFp16, 32, 2, 2, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 4, Dtype::kBf16, 16, 2, 2, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 4, Dtype::kBf16, 32, 2, 2, 2, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 5, Dtype::kFp16, 16, 3, 4, 4, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 5, Dtype::kFp16, 32, 3, 4, 4, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 5, Dtype::kBf16, 16, 3, 4, 4, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 5, Dtype::kBf16, 32, 3, 4, 4, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 6, Dtype::kFp16, 16, 3, 3, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 6, Dtype::kFp16, 32, 3, 3, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 6, Dtype::kBf16, 16, 3, 3, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 6, Dtype::kBf16, 32, 3, 3, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 7, Dtype::kFp16, 16, 3, 4, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 7, Dtype::kFp16, 32, 3, 4, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 7, Dtype::kBf16, 16, 3, 4, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 7, Dtype::kBf16, 32, 3, 4, 1, 4, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 8, Dtype::kFp16, 16, 2, 4, 4, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 8, Dtype::kFp16, 32, 2, 4, 4, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 8, Dtype::kBf16, 16, 2, 4, 4, 8, 0, 0, 0, 0},
++    {HeadDim::k512, 32, 4, 0, 8, Dtype::kBf16, 32, 2, 4, 4, 8, 0, 0, 0, 0},
++};
++
+ inline constexpr DecodeConfig kGfx1150DecodeConfigs[] = {
+     {HeadDim::k64, 14, 2, 0, 1, Dtype::kFp16, 16, 4, 1, 4, 8, 0, 1, 0, 0},
+     {HeadDim::k64, 14, 2, 0, 1, Dtype::kBf16, 16, 4, 1, 4, 8, 0, 1, 0, 0},
+@@ -2064,7 +2740,8 @@ inline constexpr DecodeConfig kGfx1201DecodeConfigs[] = {
+ 
+ // The tables, in Arch order.
+ inline constexpr std::span<const DecodeConfig> kDecodeConfigs[] = {
+-    kGfx1151DecodeConfigs, kGfx1150DecodeConfigs, kGfx1201DecodeConfigs};
++    kGfx1151DecodeConfigs, kGfx1150DecodeConfigs, kGfx1201DecodeConfigs,
++    kGfx1100DecodeConfigs};
+ static_assert(std::size(kDecodeConfigs) == kNumArches);
+ 
+ }  // namespace rdna
+diff --git a/csrc/rocm/rdna_prefill_batch_configs.h b/csrc/rocm/rdna_prefill_batch_configs.h
+index c1362e990b..51fd3a3d16 100644
+--- a/csrc/rocm/rdna_prefill_batch_configs.h
++++ b/csrc/rocm/rdna_prefill_batch_configs.h
+@@ -2437,7 +2437,7 @@ inline constexpr PrefillBatchConfig kGfx1201PrefillBatchConfigs[] = {
+ // The tables, in Arch order.
+ inline constexpr std::span<const PrefillBatchConfig> kPrefillBatchConfigs[] = {
+     kGfx1151PrefillBatchConfigs, kGfx1150PrefillBatchConfigs,
+-    kGfx1201PrefillBatchConfigs};
++    kGfx1201PrefillBatchConfigs, kGfx1151PrefillBatchConfigs};
+ static_assert(std::size(kPrefillBatchConfigs) == kNumArches);
+ 
+ }  // namespace rdna
+diff --git a/csrc/rocm/rdna_prefill_configs.h b/csrc/rocm/rdna_prefill_configs.h
+index 9eb52048ef..a08ad0663c 100644
+--- a/csrc/rocm/rdna_prefill_configs.h
++++ b/csrc/rocm/rdna_prefill_configs.h
+@@ -1261,7 +1261,8 @@ inline constexpr PrefillConfig kGfx1201PrefillConfigs[] = {
+ 
+ // The tables, in Arch order.
+ inline constexpr std::span<const PrefillConfig> kPrefillConfigs[] = {
+-    kGfx1151PrefillConfigs, kGfx1150PrefillConfigs, kGfx1201PrefillConfigs};
++    kGfx1151PrefillConfigs, kGfx1150PrefillConfigs, kGfx1201PrefillConfigs,
++    kGfx1151PrefillConfigs};
+ static_assert(std::size(kPrefillConfigs) == kNumArches);
+ 
+ }  // namespace rdna
+diff --git a/csrc/rocm/rdna_registry.cu b/csrc/rocm/rdna_registry.cu
+index 2020c77223..67689880b3 100644
+--- a/csrc/rocm/rdna_registry.cu
++++ b/csrc/rocm/rdna_registry.cu
+@@ -23,11 +23,14 @@
+ 
+ rdna::LaunchFn* rdna::decode_launchers(Arch arch) {
+   static LaunchFn gfx1151[std::size(kGfx1151DecodeConfigs)] = {};
++  static LaunchFn gfx1100[std::size(kGfx1100DecodeConfigs)] = {};
+   static LaunchFn gfx1150[std::size(kGfx1150DecodeConfigs)] = {};
+   static LaunchFn gfx1201[std::size(kGfx1201DecodeConfigs)] = {};
+   switch (arch) {
+     case Arch::kGfx1151:
+       return gfx1151;
++    case Arch::kGfx1100:
++      return gfx1100;
+     case Arch::kGfx1150:
+       return gfx1150;
+     case Arch::kGfx1201:
+@@ -38,11 +41,14 @@ rdna::LaunchFn* rdna::decode_launchers(Arch arch) {
+ 
+ rdna::LaunchFn* rdna::decode_batch_launchers(Arch arch) {
+   static LaunchFn gfx1151[std::size(kGfx1151DecodeBatchConfigs)] = {};
++  static LaunchFn gfx1100[std::size(kGfx1151DecodeBatchConfigs)] = {};
+   static LaunchFn gfx1150[std::size(kGfx1150DecodeBatchConfigs)] = {};
+   static LaunchFn gfx1201[std::size(kGfx1201DecodeBatchConfigs)] = {};
+   switch (arch) {
+     case Arch::kGfx1151:
+       return gfx1151;
++    case Arch::kGfx1100:
++      return gfx1100;
+     case Arch::kGfx1150:
+       return gfx1150;
+     case Arch::kGfx1201:
+@@ -53,11 +59,14 @@ rdna::LaunchFn* rdna::decode_batch_launchers(Arch arch) {
+ 
+ rdna::PrefillFn* rdna::prefill_launchers(Arch arch) {
+   static PrefillFn gfx1151[std::size(kGfx1151PrefillConfigs)] = {};
++  static PrefillFn gfx1100[std::size(kGfx1151PrefillConfigs)] = {};
+   static PrefillFn gfx1150[std::size(kGfx1150PrefillConfigs)] = {};
+   static PrefillFn gfx1201[std::size(kGfx1201PrefillConfigs)] = {};
+   switch (arch) {
+     case Arch::kGfx1151:
+       return gfx1151;
++    case Arch::kGfx1100:
++      return gfx1100;
+     case Arch::kGfx1150:
+       return gfx1150;
+     case Arch::kGfx1201:
+@@ -122,6 +131,9 @@ Table device_table() {
+ #ifdef VLLM_RDNA_ATTN_GFX1151
+   if (is("gfx1151")) return table_of(Arch::kGfx1151);
+ #endif
++#ifdef VLLM_RDNA_ATTN_GFX1100
++  if (is("gfx1100")) return table_of(Arch::kGfx1100);
++#endif
+ #ifdef VLLM_RDNA_ATTN_GFX1152
+   if (is("gfx1152")) return table_of(Arch::kGfx1150);
+ #endif
+diff --git a/docs/getting_started/quickstart.md b/docs/getting_started/quickstart.md
+index 8790356044..ac35dce2bf 100644
+--- a/docs/getting_started/quickstart.md
++++ b/docs/getting_started/quickstart.md
+@@ -329,7 +329,7 @@ python script.py --attention-backend FLASHINFER
+ Some of the available backend options include:
+ 
+ - On NVIDIA CUDA: `FLASH_ATTN` or `FLASHINFER`.
+-- On AMD ROCm: `TRITON_ATTN`, `ROCM_ATTN`, `ROCM_RDNA_ATTN` (gfx1150..gfx1153, RDNA4), `ROCM_AITER_FA`, `ROCM_AITER_UNIFIED_ATTN`, `TRITON_MLA`, `ROCM_AITER_MLA` or `ROCM_AITER_TRITON_MLA`.
++- On AMD ROCm: `TRITON_ATTN`, `ROCM_ATTN`, `ROCM_RDNA_ATTN` (gfx1150..gfx1153, gfx1100, RDNA4), `ROCM_AITER_FA`, `ROCM_AITER_UNIFIED_ATTN`, `TRITON_MLA`, `ROCM_AITER_MLA` or `ROCM_AITER_TRITON_MLA`.
+ - On Intel XPU: `FLASH_ATTN`, `TRITON_ATTN`, `XPU_ATTN`, `TRITON_MLA`, `XPU_MLA_SPARSE`, `TORCH_SDPA` or `TURBOQUANT`.
+ 
+ !!! tip
+diff --git a/tests/kernels/attention/test_rocm_rdna_hip.py b/tests/kernels/attention/test_rocm_rdna_hip.py
+index cea39c736c..0bdcd15815 100644
+--- a/tests/kernels/attention/test_rocm_rdna_hip.py
++++ b/tests/kernels/attention/test_rocm_rdna_hip.py
+@@ -24,28 +24,24 @@ DTYPES = list(TOL)
+ HND = hip.KVLayout.HND
+ 
+ 
+-def _on_gfx115x_or_rdna4() -> bool:
++def _on_rdna_attn_gpu() -> bool:
+     if not current_platform.is_rocm():
+         return False
+-    from vllm.platforms.rocm import on_gfx115x, on_rdna4
++    from vllm.platforms.rocm import on_gfx115x, on_gfx1100, on_rdna4
+ 
+-    return on_gfx115x() or on_rdna4()
++    return on_gfx115x() or on_gfx1100() or on_rdna4()
+ 
+ 
+-requires_gfx115x_or_rdna4 = pytest.mark.skipif(
+-    not _on_gfx115x_or_rdna4(),
+-    reason="kernels are built for gfx1150..gfx1153 and RDNA4",
++requires_rdna_attn_gpu = pytest.mark.skipif(
++    not _on_rdna_attn_gpu(),
++    reason="kernels are built for gfx1100, gfx1150..gfx1153 and RDNA4",
+ )
+ 
+ _CONFIG_ENTRY = re.compile(r"^\s*\{([\w:, ]+)\},$")
+ 
+ 
+-@pytest.mark.parametrize(
+-    "kind, shape_fields",
+-    [("decode", 7), ("decode_batch", 7), ("prefill", 6), ("prefill_batch", 5)],
+-)
+-def test_family_configs_cover_the_same_shapes(kind, shape_fields):
+-    """gfx1150's and gfx1201's tables serve the shapes gfx1151's serve."""
++def _config_shapes(kind, shape_fields):
++    """The shapes of each GPU family's table in rdna_<kind>_configs.h."""
+     csrc = Path(__file__).resolve().parents[3] / "csrc" / "rocm"
+     text = (csrc / f"rdna_{kind}_configs.h").read_text()
+     shapes = {}
+@@ -57,10 +53,26 @@ def test_family_configs_cover_the_same_shapes(kind, shape_fields):
+                 if m
+             ]
+             shapes[name[1]] = {tuple(e[:shape_fields]) for e in entries}
++    return shapes
++
++
++@pytest.mark.parametrize(
++    "kind, shape_fields",
++    [("decode", 7), ("decode_batch", 7), ("prefill", 6), ("prefill_batch", 5)],
++)
++def test_family_configs_cover_the_same_shapes(kind, shape_fields):
++    """gfx1150's and gfx1201's tables serve the shapes gfx1151's serve."""
++    shapes = _config_shapes(kind, shape_fields)
+     assert shapes["Gfx1151"]
+     assert shapes["Gfx1151"] == shapes["Gfx1150"] == shapes["Gfx1201"]
+ 
+ 
++def test_gfx1100_decode_configs_cover_the_same_shapes():
++    """gfx1100's decode table serves the shapes gfx1151's serves."""
++    shapes = _config_shapes("decode", 7)
++    assert shapes["Gfx1151"] and shapes["Gfx1151"] == shapes["Gfx1100"]
++
++
+ def _built(dtype=torch.float16, batch=0, **want):
+     """The first built-in variant with these properties, loaded.
+ 
+@@ -227,7 +239,7 @@ def test_decode_configs_are_well_formed():
+             assert not (batch and v.dot_product), v.name
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ def test_every_listed_variant_is_built_in():
+     # Raises if a build has no instantiation unit.
+     assert torch.ops._rocm_C.rdna_decode_configs()
+@@ -236,7 +248,7 @@ def test_every_listed_variant_is_built_in():
+     assert not missing, f"{len(missing)} variants not in _rocm_C, e.g. {missing[0]}"
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ @pytest.mark.parametrize("unit", sorted({_unit(v) for v in hip.variants()}))
+ def test_built_in_variants_match_reference(unit):
+     """Every built decode variant matches the reference."""
+@@ -264,7 +276,7 @@ def test_built_in_variants_match_reference(unit):
+             assert _max_rel(causal, ref) > 10 * TOL[v.dtype], f"{v.name}, image"
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ @pytest.mark.parametrize(
+     "want",
+     [
+@@ -299,7 +311,7 @@ def test_sliding_window_never_reads_freed_pages(want):
+     assert _max_rel(out.float(), ref, v) <= TOL[v.dtype]
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ def test_graph_replay_follows_seq_lens():
+     """A captured graph follows the sequence length on the device."""
+     v, module = _built(
+@@ -331,7 +343,7 @@ def test_graph_replay_follows_seq_lens():
+         assert _max_rel(out.float(), ref, v) <= TOL[v.dtype], f"S={s}"
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ @pytest.mark.parametrize("dtype", DTYPES)
+ def test_other_dtype_is_refused_not_miscomputed(dtype):
+     """A build refuses the other 16-bit dtype."""
+@@ -440,9 +452,11 @@ def test_non_decode_batches_fall_back_to_triton(nseq, tokens, max_q, reason):
+     assert reason in impl._rejected
+ 
+ 
+-@pytest.mark.parametrize("arch", ["gfx1150", "gfx1151", "gfx1153", "gfx1201"])
++@pytest.mark.parametrize(
++    "arch", ["gfx1100", "gfx1150", "gfx1151", "gfx1153", "gfx1201"]
++)
+ def test_rdna_first_only_on_gfx115x(arch, monkeypatch):
+-    """First on gfx1150..gfx1153; opt-in on RDNA4."""
++    """First on gfx1150..gfx1153; opt-in on gfx1100 and RDNA4."""
+     import vllm.platforms.rocm as rocm
+     from vllm.v1.attention.backends.registry import AttentionBackendEnum as B
+ 
+@@ -455,6 +469,21 @@ def test_rdna_first_only_on_gfx115x(arch, monkeypatch):
+         assert B.ROCM_RDNA_ATTN not in order
+ 
+ 
++@pytest.mark.parametrize(
++    "arch, supported",
++    [("gfx1100", True), ("gfx1101", False), ("gfx1151", True), ("gfx1201", True)],
++)
++def test_rdna_supported_gpus(arch, supported, monkeypatch):
++    """Selectable on gfx1100, gfx1150..gfx1153 and RDNA4."""
++    import vllm.platforms.rocm as rocm
++    from vllm.v1.attention.backends import rocm_rdna_attn as rdna
++
++    monkeypatch.setattr(rocm, "on_gfx115x", lambda: arch.startswith("gfx115"))
++    monkeypatch.setattr(rocm, "on_gfx1100", lambda: arch == "gfx1100")
++    monkeypatch.setattr(rocm, "on_rdna4", lambda: arch == "gfx1201")
++    assert rdna._on_supported_gpu() == supported
++
++
+ def test_rdna_valid_for_any_batch():
+     """Valid whatever max_num_seqs, on Triton's packed HND cache."""
+     from vllm.v1.attention.backends import rocm_rdna_attn as rdna
+@@ -474,7 +503,7 @@ def test_rdna_valid_for_any_batch():
+     assert 512 in backend.get_supported_head_sizes()
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ def test_rdna_prefers_built_page_size():
+     """Runs without --block-size get the pages the kernels are built for."""
+     from vllm.config.cache import CacheConfig
+@@ -658,7 +687,7 @@ def test_prefill_configs_are_well_formed():
+     assert hip.prefill_variant_for(*args, 1 << 20) == steps[-1]
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ def test_every_listed_prefill_variant_is_built_in():
+     # Raises if a build has no instantiation unit.
+     assert torch.ops._rocm_C.rdna_prefill_configs()
+@@ -666,7 +695,7 @@ def test_every_listed_prefill_variant_is_built_in():
+     assert not missing, f"{len(missing)} prefill variants not in _rocm_C"
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ @pytest.mark.parametrize("unit", sorted({_prefill_unit(v) for v in _prefill_rows()}))
+ def test_built_in_prefill_variants_match_reference(unit):
+     """Every built prefill variant matches the reference, with and without a
+@@ -705,7 +734,7 @@ def test_built_in_prefill_variants_match_reference(unit):
+             )
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ def test_prefill_past_the_last_step():
+     """M past the last step runs the last row."""
+     v = next(
+@@ -732,7 +761,7 @@ def test_prefill_past_the_last_step():
+         )
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ def test_prefill_window_never_reads_freed_pages():
+     """Freed pages before the window do not reach the output."""
+     v = next(v for v in _prefill_rows() if v.window and v.dtype == torch.float16)
+@@ -783,7 +812,7 @@ def _steps(v, m, s, window):
+     return out
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ @pytest.mark.parametrize("window", [0, 512])
+ @pytest.mark.parametrize("batch", [*_BATCHES, "at the bound"])
+ def test_prefill_plan_covers_every_tile_once(batch, window):
+@@ -905,7 +934,7 @@ def _serve_batch(
+     return md
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ @pytest.mark.parametrize(
+     "shape",
+     [(32, 16, 256, 1024, torch.float16), (32, 4, 512, 0, torch.bfloat16)],
+@@ -935,7 +964,7 @@ def test_prefill_batch_mm_prefix_matches_reference(shape):
+         )
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ @pytest.mark.parametrize(
+     "unit", sorted({_prefill_unit(v) for v in _prefill_rows() if v.page_size == 16})
+ )
+@@ -963,7 +992,7 @@ def test_prefill_batch_matches_reference(unit):
+             )
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ @pytest.mark.parametrize(
+     "unit",
+     sorted(
+@@ -1000,7 +1029,7 @@ def test_mixed_batch_matches_reference(unit):
+             )
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ def test_mixed_batch_mm_prefix_matches_reference():
+     """Decodes with their own images on the decode kernel, reading rows
+     0..nd-1 of the builder's buffer, beside a prefill chunk with more images
+@@ -1098,7 +1127,7 @@ def test_prefill_batch_features():
+     )
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ def test_prefill_batch_needs_this_steps_host_copy():
+     """A batch without this step's host query starts goes to Triton."""
+     import types
+@@ -1131,7 +1160,7 @@ def test_prefill_batch_needs_this_steps_host_copy():
+         assert "host's query starts" in impl._rejected
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ @pytest.mark.parametrize(
+     "shape",
+     [(32, 16, 256, 1024, torch.float16), (32, 4, 512, 0, torch.float16)]
+@@ -1180,7 +1209,7 @@ def test_prefill_mm_prefix_matches_reference(shape, m, prefix, mm_ranges):
+     )
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ @pytest.mark.parametrize("bad", ["batch", "triples", "cpu"])
+ def test_prefill_refuses_malformed_mm_ranges(bad):
+     """Only one sequence's (ranges, 2) on the device reaches the kernel: the
+@@ -1222,7 +1251,7 @@ def _decode_mm(module, v, q, kv, block_table, seq_len, buf):
+     return out.float().nan_to_num(1e9)
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ @pytest.mark.parametrize(
+     "want, min_m",
+     [
+@@ -1306,7 +1335,7 @@ def test_decode_mm_prefix_matches_reference(want, min_m, image, dtype):
+         assert _max_rel(without, ref) > 10 * TOL[v.dtype], f"{r} changed nothing"
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ @pytest.mark.parametrize("case", ["zero", "over_capacity"])
+ def test_decode_mm_ranges_stop_at_count_and_capacity(case):
+     """The kernel reads min(count, capacity) ranges: those it reads apply, and
+@@ -1339,7 +1368,7 @@ def test_decode_mm_ranges_stop_at_count_and_capacity(case):
+             assert _max_rel(wrong_ref, ref) > 10 * TOL[v.dtype], wrong
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ def test_graph_replay_follows_mm_ranges():
+     """A captured graph reads the ranges the builder rewrites in place each
+     step, and none are left over when they go back to empty."""
+@@ -1376,7 +1405,7 @@ def test_graph_replay_follows_mm_ranges():
+         assert _max_rel(out.float(), ref, v) <= TOL[v.dtype], f"ranges={ranges}"
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ def test_batched_decode_follows_mm_ranges_per_sequence():
+     """A batched build reads each sequence's row of ranges, eagerly and when a
+     captured graph replays after the rows and lengths are rewritten. A padding
+@@ -1433,7 +1462,7 @@ def test_batched_decode_follows_mm_ranges_per_sequence():
+                     assert _max_rel(causal, ref) > 10 * TOL[v.dtype], "no change"
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ @pytest.mark.parametrize("bad", ["even", "int64", "cpu", "no_rows"])
+ def test_decode_refuses_malformed_mm_ranges(bad):
+     """Only an odd-length int32 [count, start0, end0, ...], or a row of it per
+@@ -1580,7 +1609,7 @@ def test_mm_ranges_decode_buffer_rows():
+     assert out is buf
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ @pytest.mark.parametrize("overshoot", [False, True], ids=["exact", "async_spec"])
+ def test_mm_ranges_decode_builder_feeds_kernel(overshoot):
+     """The builder's buffer gives the kernel the mask of all the request's
+@@ -1619,7 +1648,7 @@ def test_mm_ranges_decode_builder_feeds_kernel(overshoot):
+     assert _max_rel(causal, ref) > 10 * TOL[v.dtype], "the image changed nothing"
+ 
+ 
+-@requires_gfx115x_or_rdna4
++@requires_rdna_attn_gpu
+ @pytest.mark.parametrize("overshoot", [False, True], ids=["exact", "async_spec"])
+ def test_mm_ranges_decode_builder_feeds_batched_kernel(overshoot):
+     """The builder's rows give a batched build each sequence's mask, also when
+diff --git a/vllm/v1/attention/backends/rocm_rdna_attn.py b/vllm/v1/attention/backends/rocm_rdna_attn.py
+index 253c7b46dd..068434fff6 100644
+--- a/vllm/v1/attention/backends/rocm_rdna_attn.py
++++ b/vllm/v1/attention/backends/rocm_rdna_attn.py
+@@ -1,6 +1,6 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+-"""Attention for gfx1150..gfx1153, and RDNA4 (opt-in there).
++"""Attention for gfx1150..gfx1153, and gfx1100 and RDNA4 (opt-in there).
+ 
+ Decodes of up to MAX_M query tokens per sequence run
+ csrc/rocm/rdna_decode_attn.cu, other batches
+@@ -59,12 +59,12 @@ logger = init_logger(__name__)
+ 
+ 
+ def _on_supported_gpu() -> bool:
+-    """gfx1150..gfx1153, or RDNA4 (opt-in only there)."""
++    """gfx1150..gfx1153, or gfx1100 and RDNA4 (opt-in only there)."""
+     if not current_platform.is_rocm():
+         return False
+-    from vllm.platforms.rocm import on_gfx115x, on_rdna4
++    from vllm.platforms.rocm import on_gfx115x, on_gfx1100, on_rdna4
+ 
+-    return on_gfx115x() or on_rdna4()
++    return on_gfx115x() or on_gfx1100() or on_rdna4()
+ 
+ 
+ # A kernel and its scratch buffers.
+diff --git a/vllm/v1/attention/ops/rocm_rdna_hip.py b/vllm/v1/attention/ops/rocm_rdna_hip.py
+index fe3d644281..a60fa9e6cd 100644
+--- a/vllm/v1/attention/ops/rocm_rdna_hip.py
++++ b/vllm/v1/attention/ops/rocm_rdna_hip.py
+@@ -5,8 +5,9 @@
+ Each entry of `csrc/rocm/rdna_{decode,prefill}_configs.h` is one
+ build, with its shape and launch knobs as compile-time constants; those of
+ `rdna_decode_batch_configs.h` serve a batch. Each header has a table per GPU
+-family: gfx1151's (1536 VGPRs a SIMD lane), gfx1150's (1024), which gfx1152
+-and gfx1153 also use, and RDNA4's gfx1201's, which gfx1200 also uses.
++family: gfx1151's (1536 VGPRs a SIMD lane), RDNA3's gfx1100's (its own decode
++table, gfx1151's for the others), gfx1150's (1024), which gfx1152 and gfx1153
++also use, and RDNA4's gfx1201's, which gfx1200 also uses.
+ `_rocm_C` lists the builds of the current device's tables.
+ """
+ 

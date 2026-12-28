@@ -72,7 +72,8 @@ def main() -> None:
         theirs = digest(tree)
         (good if theirs == mine else bad)(
             f"kernel sources: installed tree {theirs}, workspace {mine}"
-            + ("" if theirs == mine else " -- copy the vLLM tree's csrc/rocm kernel files here, or rebuild vLLM from this one")
+            + ("" if theirs == mine else " -- every machine of this campaign must run the same kernel: build vLLM "
+               "from main d9a012ef08 + patches/vllm_pr69877_on_d9a012ef08.patch")
         )
         for h in ("rdna_decode_batch_configs.h", "rdna_prefill_configs.h", "rdna_prefill_batch_configs.h", "rdna_registry.cu"):
             same = (tree / h).read_bytes() == (ROOT / "csrc/rocm" / h).read_bytes()

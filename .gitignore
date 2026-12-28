@@ -1,2 +1,5 @@
 __pycache__/
 runs/
+exports/
+ab_results/
+e2e/results/

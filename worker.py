@@ -32,6 +32,16 @@ HANG_RC = 75
 MAX_HANG_RETRIES = 8
 MAX_OTHER_RETRIES = 1
 _print_lock = threading.Lock()
+# (RDNA_TUNE_WIDE, RDNA_TUNE_MAX_WG) per arch: wide for the 96-CU gfx1100, a
+# 64-CU-sized cap for RDNA4, the fork's own grid for the APUs (what their
+# tables were tuned with).
+GRID_BY_ARCH = {
+    "gfx1100": ("1", "384"),
+    "gfx1200": ("1", "256"),
+    "gfx1201": ("1", "256"),
+    "gfx1150": ("0", "64"),
+    "gfx1151": ("0", "64"),
+}
 
 
 def log(msg: str) -> None:
@@ -220,6 +230,17 @@ def main() -> None:
         read_jobs(s)
         clear_stale_locks(s)
     gpus = parse_gpus(a.gpus)
+    # The decode search space per GPU family, unless set (keep it fixed for a
+    # whole stage: resumed jobs reuse points by knob set).
+    arch = subprocess.run(
+        [a.python, "-c", "import torch; print(torch.cuda.get_device_properties(0).gcnArchName.split(':')[0])"],
+        env=dict(os.environ, HIP_VISIBLE_DEVICES=gpus[0]), capture_output=True, text=True,
+    ).stdout.strip().splitlines()[-1:] or ["?"]
+    wide, max_wg = GRID_BY_ARCH.get(arch[0], ("1", "384"))
+    os.environ.setdefault("RDNA_TUNE_WIDE", wide)
+    os.environ.setdefault("RDNA_TUNE_MAX_WG", max_wg)
+    log(f"{arch[0]}: RDNA_TUNE_WIDE={os.environ['RDNA_TUNE_WIDE']} "
+        f"RDNA_TUNE_MAX_WG={os.environ['RDNA_TUNE_MAX_WG']}")
     log(f"stages {a.stages} on GPUs {gpus}")
     threads = [threading.Thread(target=gpu_loop, args=(a.stages, g, a.python)) for g in gpus]
     for t in threads:

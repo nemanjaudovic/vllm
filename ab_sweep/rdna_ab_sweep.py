@@ -683,6 +683,10 @@ def parse_args():
                    help="window list, 0 = full causal (default all)")
     p.add_argument("--pages", default="", help="page sizes (default all)")
     p.add_argument("--out", default="results/ab.csv")
+    p.add_argument("--tables-from", default=os.environ.get("RDNA_TABLES_FROM", ""),
+                   help="tuning workspace whose csrc/rocm tables (and kernel, as JIT "
+                   "builds) ROCM_RDNA_ATTN uses instead of the installed _C's "
+                   "(env RDNA_TABLES_FROM)")
     p.add_argument("--no-resume", action="store_true")
     p.add_argument("--list", action="store_true", help="print cells and exit")
     p.add_argument("--limit", type=int, default=0, help="first N cells only")
@@ -749,6 +753,20 @@ def main():
     device = torch.device("cuda", 0)
     torch.cuda.set_device(device)
     arch = torch.cuda.get_device_properties(device).gcnArchName.split(":")[0]
+
+    if args.tables_from:
+        # Rows from a tuning workspace's csrc/rocm headers, run as JIT builds
+        # of that workspace's kernel: new or retuned rows without rebuilding
+        # vLLM (see the workspace's tools/tables.py).
+        ws = os.path.abspath(args.tables_from)
+        sys.path.insert(0, os.path.join(ws, "benchmarks/attention_benchmarks"))
+        sys.path.insert(0, os.path.join(ws, "benchmarks/kernels/rocm_rdna_hip_attn/tools"))
+        os.environ["RDNA_TABLES"] = "headers"
+        import jit
+        import tables
+
+        tables.install()
+        jit.install()
 
     builds = discover_builds()
     if not any(builds[:3]):

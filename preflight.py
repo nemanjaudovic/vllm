@@ -78,7 +78,7 @@ def main() -> None:
         for h in ("rdna_decode_batch_configs.h", "rdna_prefill_configs.h", "rdna_prefill_batch_configs.h", "rdna_registry.cu"):
             same = (tree / h).read_bytes() == (ROOT / "csrc/rocm" / h).read_bytes()
             print(f"      {h}: {'same as' if same else 'differs from'} the installed tree"
-                  + ("" if same else " (expected until the gfx1100 tables are installed: see TUNING.md)"))
+                  + ("" if same else " (expected: the campaign reads tables from this workspace; vLLM is rebuilt only after the merge)"))
     else:
         print(f"WARN  no csrc/rocm next to the installed vllm ({tree}); cannot compare kernel sources")
 

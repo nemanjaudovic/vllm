@@ -1,8 +1,9 @@
-# Agent guide: Muse Glimmer (TP4) rows for ROCM_RDNA_ATTN
+# Agent guide: Muse Glimmer and Mistral Small (TP4) rows for ROCM_RDNA_ATTN
 
 You are running one machine's part of a tuning campaign that adds the table rows
-vLLM's `ROCM_RDNA_ATTN` attention backend needs for Muse Glimmer at tensor
-parallel 4 (shapes 8/1/128 window 0 and window 2048, pages 16 and 32). The same
+vLLM's `ROCM_RDNA_ATTN` attention backend needs for Muse Glimmer and Mistral
+Small at tensor parallel 4 (shapes 8/1/128 window 0 and window 2048, and 8/2/128
+window 0; pages 16 and 32). The same
 package runs on a gfx1100, a gfx1201 and a gfx1151 machine; the results are
 merged afterwards. Read `GLIMMER.md` once in full; this file is the procedure and
 the rules. Report to the user at every **REPORT**.
@@ -82,7 +83,7 @@ GPUS="<gpus, space-separated>" ./run_ab.sh
 
 Every applied decision prints its rows; a "refused" line is an error: stop and
 **REPORT**. In the A/B report (`ab_results/report_<arch>.md`), every cell's RDNA
-path must be the kernel (no `rdna_fallback` for 8/1/128 except batches beyond
+path must be the kernel (no `rdna_fallback` for 8/1/128 or 8/2/128 except batches beyond
 the 64 MiB decode scratch).
 
 **REPORT**: `runs/collect_summary.txt`, the A/B report's summary (geomean by

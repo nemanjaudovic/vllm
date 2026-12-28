@@ -1,13 +1,15 @@
-# Muse Glimmer (TP4) rows for ROCM_RDNA_ATTN
+# Muse Glimmer and Mistral Small (TP4) rows for ROCM_RDNA_ATTN
 
 Adds and tunes the table rows `ROCM_RDNA_ATTN` needs to run Muse Glimmer 1.0/1.5
-30B at tensor parallel 4, on every GPU family the backend supports.
+30B and Mistral Small at tensor parallel 4, on every GPU family the backend supports.
 
 - Model: 32 query heads, 2 KV heads, head dim 128; 13 full-attention layers and
   39 sliding-window layers (window 2048).
 - Per TP4 rank: **8 query heads, 1 KV head (replicated), D=128**, so shapes
   **8/1/128 window 0** and **8/1/128 window 2048**. Neither is in any table today,
   so every Glimmer TP4 attention call falls back to Triton.
+- Mistral Small (32 query heads, 8 KV heads, D=128, no sliding window) per TP4
+  rank: **8/2/128 window 0**, also in no table today.
 - Pages: 16, and 32 for runs with the DFlash drafter (vLLM grows the target's KV
   page to match the drafter's: 8 vs 2 KV heads at TP4 gives 2x). Rows are tuned at
   page 16 and applied at 16 and 32. The drafter's own attention is non-causal
@@ -51,7 +53,7 @@ for the machine's arch):
 ```bash
 python3 preflight.py                 # all "ok" (kernel sources must match)
 python3 smoke.py --gpu 0             # "smoke passed"
-python3 plan.py                      # 2 prefill, 16 decode, 16 decode_batch, 2 prefill_batch jobs
+python3 plan.py                      # 3 prefill, 24 decode, 24 decode_batch, 3 prefill_batch jobs
 
 python3 worker.py --stages prefill decode decode_batch --gpus 0-3   # in tmux
 python3 worker.py --status
@@ -83,9 +85,9 @@ Estimates (gfx1100 measured: 1.4 s per decode point, 2.3 s per batched point,
 
 | Family | Decode + batched points | GPU-hours | Wall |
 |---|---:|---:|---:|
-| gfx1100 | ~101k | ~55 | ~14 h on 4 GPUs |
-| gfx1201 | ~96k | ~45-60 | per GPU count |
-| gfx1151 | ~50k | ~40-60 (slower GPU) | ~2 days on 1 GPU |
+| gfx1100 | ~141k (Glimmer ~101k + Mistral ~40k) | ~65-75 | ~16-19 h on 4 GPUs |
+| gfx1201 | ~134k | ~60-80 | per GPU count |
+| gfx1151 | ~70k | ~55-85 (slower GPU) | ~3 days on 1 GPU |
 
 ## After all arches
 
@@ -105,7 +107,7 @@ Then the e2e tests (`e2e/`) with `--attention-backend ROCM_RDNA_ATTN` against
 
 The merged tables give gfx1100 its own decode_batch/prefill/prefill_batch tables
 (as the gfx1100 tuning campaign does), so a PR of them stacks on that change; the
-gfx1100, gfx1201, gfx1151 and gfx1150 rows of the two new shapes are the PR's
+gfx1100, gfx1201, gfx1151 and gfx1150 rows of the three new shapes are the PR's
 content.
 
 ## Changes to the fork's tuner

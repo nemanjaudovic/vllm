@@ -1,31 +1,31 @@
 #!/usr/bin/env python3
-"""Write the job lists of the gfx1100 tuning campaign.
+"""Write the job lists of the Muse Glimmer (TP4) tuning campaign.
 
-One job is one tools/tune.py invocation. Stages, in the order they must run:
+Muse Glimmer 1.0/1.5 30B: 32 query heads, 2 KV heads, head dim 128, 13 full and
+39 sliding-window (2048) layers. At TP4 a rank has 8 query heads and 1 (replicated)
+KV head, so the kernel needs 8/1/128 at window 0 and window 2048. Rows are tuned
+at page 16; --apply --block-sizes 16 32 also writes them for page 32 (the target's
+page with the DFlash drafter at TP4).
 
-  prefill        --prefill per shape (all steps of M)            33 jobs
-  -- apply prefill decisions, rebuild vLLM (see TUNING.md) --
-  prefill_batch  --prefill-batch per shape (needs the new prefill rows in _C)
-  decode         one sequence, per shape and M (M 2..8 first, then M 1)
-  decode_batch   batched decode, per shape and M, over batch specs
+One job is one tools/tune.py invocation. Stages:
 
-Shapes are read from kGfx1100DecodeConfigs in csrc/rocm (page 16 rows);
---apply copies a winner to every page size the table has for the shape, so
-the hybrid-page variants (528, 544, 784, 1056, 32, 64) are not tuned apart.
+  prefill        --prefill per shape                              2 jobs
+  decode         one sequence, per shape and M 1..8              16 jobs
+  decode_batch   batched decode, per shape and M 1..8            16 jobs
+  -- apply prefill decisions (headers; no rebuild) --
+  prefill_batch  --prefill-batch per shape (reads the applied prefill rows)  2 jobs
 
-    python3 plan.py                    # all stages
-    python3 plan.py --stages decode    # one stage
-    python3 plan.py --shapes 32/4/128 16/2/128 --stages decode
+    python3 plan.py
+    python3 plan.py --shapes 8/1/128 8/1/128/w2048 16/1/128   # other shapes
 """
 
 import argparse
-import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 RUNS = ROOT / "runs"
 TUNE = "benchmarks/kernels/rocm_rdna_hip_attn/tools/tune.py"
-STAGES = ("prefill", "prefill_batch", "decode", "decode_batch")
+STAGES = ("prefill", "decode", "decode_batch", "prefill_batch")
 
 # The fork README's batch specs (sized to fit the 64 MiB decode scratch).
 BATCH_SPECS = (
@@ -34,16 +34,8 @@ BATCH_SPECS = (
 )
 
 
-def table_shapes() -> list[tuple[int, int, int, int]]:
-    """(hq, hkv, d, window) of every page-16 row of gfx1100's decode table."""
-    text = (ROOT / "csrc/rocm/rdna_decode_configs.h").read_text()
-    m = re.search(r"kGfx1100DecodeConfigs\[\] = \{\n(.*?)\n\};", text, re.S)
-    shapes = []
-    for row in re.finditer(r"\{HeadDim::k(\d+), (\d+), (\d+), (\d+), \d+, \w+::\w+, (\d+),", m.group(1)):
-        d, hq, hkv, win, page = map(int, row.groups())
-        if page == 16 and (hq, hkv, d, win) not in shapes:
-            shapes.append((hq, hkv, d, win))
-    return shapes
+# (hq, hkv, d, window): Muse Glimmer at TP4.
+GLIMMER_TP4 = [(8, 1, 128, 0), (8, 1, 128, 2048)]
 
 
 def shape_id(hq, hkv, d, win) -> str:
@@ -77,17 +69,13 @@ def main() -> None:
     p.add_argument("--stages", nargs="+", default=list(STAGES), choices=STAGES)
     p.add_argument("--shapes", nargs="+", help="only these, as Hq/Hkv/D or Hq/Hkv/D/wW")
     a = p.parse_args()
-    shapes = table_shapes()
+    shapes = list(GLIMMER_TP4)
     if a.shapes:
-        want = set()
-        for s in a.shapes:
-            parts = s.split("/")
+        shapes = []
+        for spec in a.shapes:
+            parts = spec.split("/")
             win = int(parts[3].lstrip("w")) if len(parts) > 3 else 0
-            want.add((int(parts[0]), int(parts[1]), int(parts[2]), win))
-        missing = want - set(shapes)
-        if missing:
-            raise SystemExit(f"not in gfx1100's table: {sorted(missing)}")
-        shapes = [s for s in shapes if s in want]
+            shapes.append((int(parts[0]), int(parts[1]), int(parts[2]), win))
     for stage in a.stages:
         d = RUNS / stage
         d.mkdir(parents=True, exist_ok=True)

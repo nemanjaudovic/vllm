@@ -2091,6 +2091,10 @@ def main() -> None:
         help="choose stored prefill decisions again from their A/B (to --decisions)",
     )
     a = p.parse_args()
+    # RDNA_TABLES=headers: table rows from this workspace's csrc/rocm
+    import tables
+
+    tables.maybe_install()
     if a.reselect:
         if not a.decisions:
             p.error("--reselect needs --decisions")

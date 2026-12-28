@@ -112,6 +112,9 @@ def run_job(stage: str, jid: str, cmd: str, gpu: str, python: str) -> int:
         i = args.index("--points")
         del args[i : i + 2]
     env = dict(os.environ, HIP_VISIBLE_DEVICES=gpu, PYTHONDONTWRITEBYTECODE="1")
+    # Table rows from this workspace's headers (tools/tables.py): new shapes
+    # and applied rows without rebuilding vLLM.
+    env.setdefault("RDNA_TABLES", "headers")
     env.pop("CUDA_VISIBLE_DEVICES", None)
     env.pop("ROCR_VISIBLE_DEVICES", None)
     with open(d / "logs" / f"{jid}.log", "a") as fh:
@@ -178,7 +181,7 @@ def parse_gpus(items: list[str]) -> list[str]:
 
 
 def status() -> None:
-    for stage in ("prefill", "prefill_batch", "decode", "decode_batch"):
+    for stage in ("prefill", "decode", "decode_batch", "prefill_batch"):
         if not (RUNS / stage / "jobs.txt").exists():
             continue
         jobs = read_jobs(stage)

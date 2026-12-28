@@ -432,6 +432,10 @@ def main() -> None:
         help="run jit.py builds of the configs' entries rather than _rocm_C's",
     )
     args = p.parse_args()
+    # RDNA_TABLES=headers: table rows from this workspace's csrc/rocm
+    import tables
+
+    tables.maybe_install()
     dtype = utils.torch_dtype(args.dtype)
     if args.compare:
         args.baselines = list(dict.fromkeys([*args.baselines, *COMPARE]))

@@ -21,11 +21,14 @@ ROOT = Path(__file__).resolve().parent
 TUNE = "benchmarks/kernels/rocm_rdna_hip_attn/tools/tune.py"
 M = 2
 CASES = {
-    "decode": f"--hq 16 --hkv 2 --head-dim 128 --m {M} --limit 8",
-    "decode_window": f"--hq 8 --hkv 4 --head-dim 256 --window 1024 --m {M} --limit 6",
-    "decode_batch": f"--hq 32 --hkv 8 --head-dim 128 --m {M} --limit 6 --batch "
+    # Muse Glimmer TP4 shapes: no rows yet, so these also check tuning from
+    # scratch (ranked by roofline, no current row).
+    "decode": f"--hq 8 --hkv 1 --head-dim 128 --m {M} --limit 8",
+    "decode_window": f"--hq 8 --hkv 1 --head-dim 128 --window 2048 --m {M} --limit 6",
+    "decode_batch": f"--hq 8 --hkv 1 --head-dim 128 --window 2048 --m {M} --limit 6 --batch "
     f"2q{M}s4k 8q{M}s8k 64q{M}s1k q{M}s32k_15q{M}s1k",
-    "prefill": "--prefill --hq 32 --hkv 4 --head-dim 128 --limit 6",
+    "prefill": "--prefill --hq 8 --hkv 1 --head-dim 128 --window 2048 --limit 6",
+    # An existing shape (prefill-batch needs prefill rows).
     "prefill_batch": "--prefill-batch --hq 32 --hkv 8 --head-dim 128",
 }
 
@@ -38,6 +41,7 @@ def main() -> None:
     out = ROOT / "runs" / "smoke"
     out.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, HIP_VISIBLE_DEVICES=a.gpu, PYTHONDONTWRITEBYTECODE="1")
+    env.setdefault("RDNA_TABLES", "headers")
     failed = []
     for name, args in CASES.items():
         if a.only and name not in a.only:

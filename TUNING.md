@@ -19,25 +19,31 @@ gfx1151's (a 40-CU APU).
 | `collect.py` | Merges a stage's decisions into `runs/<stage>/decisions.jsonl` and summarizes |
 | `install_tables.sh` | Copies the tables into a vLLM tree (and widens the coverage test) |
 | `preflight.py` | Checks the machine |
+| `sync_from_tree.py` | Re-syncs `csrc/rocm` from the installed vLLM tree when its kernel differs (before any tuning) |
+| `smoke.py` | A few points of every tuning mode (~10 min) before the long stages |
+| `AGENTS.md` | Instructions for an agent running the campaign |
 
 Git history: `git log` (baseline = unmodified fork tools + PR #69877 sources;
 each later commit is one adaptation).
 
 ## Setup on the tuning machine
 
-1. Build vLLM: main at `d9a012ef08` + PR #69877, `PYTORCH_ROCM_ARCH=gfx1100`, and
-   apply `patches/gfx1100_own_tables.patch` first (gives gfx1100 its own tables in
-   `_C`; their values are gfx1151's, so the starting point is unchanged). Any other
-   vLLM commit works only if its `csrc/rocm/rdna_{decode,prefill}_attn.cu`,
-   `rdna_attn_common.cuh` and `rdna_attn_launch.h` are identical to the ones here
-   (preflight checks; decisions record a digest of them and `--apply` refuses
-   others).
+1. Build vLLM (main + PR #69877) for gfx1100 (`PYTORCH_ROCM_ARCH=gfx1100`) as an
+   editable install, so `csrc/` sits next to the installed `vllm/` package. The
+   package here was prepared against main `d9a012ef08` + PR #69877; a newer main or
+   a rebased PR is fine as long as the RDNA kernel sources are what the workspace
+   compiles: preflight compares them, and if they differ, run
+   `python3 sync_from_tree.py /path/to/vllm` (before any tuning) and preflight
+   again. `patches/gfx1100_own_tables.patch` need not be applied before tuning
+   (gfx1100's tables start as gfx1151's values either way); `install_tables.sh`
+   installs the tables when results are applied.
 2. Copy this directory to the machine (e.g. next to the vLLM tree) and, inside the
    Python environment that has that vLLM:
 
    ```bash
    cd rdna_tune
    python3 preflight.py                 # all lines "ok"
+   python3 smoke.py                     # ~10 min, a few points of every mode
    python3 plan.py                      # writes runs/*/jobs.txt
    ```
 
@@ -101,7 +107,7 @@ Estimates (measured on a W7900: 1.4 s per decode point, 2.3 s per batched point,
 | Stage | Jobs | Points | GPU-hours | 8 GPUs |
 |---|---:|---:|---:|---:|
 | prefill | 33 | ~6.6k | ~9 | ~1.2 h |
-| prefill_batch | 33 | - | small | < 1 h |
+| prefill_batch | 33 | - | ~0.5 | < 10 min |
 | decode | 264 | ~451k | ~180 | ~23 h |
 | decode_batch | 264 | ~444k | ~290 | ~37 h |
 

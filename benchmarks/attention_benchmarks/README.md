@@ -21,6 +21,31 @@ python benchmark.py \
     --output-csv results.csv
 ```
 
+## Cache residency
+
+Each layer has its own KV cache. With a large last-level cache (gfx1151:
+32 MiB), small KV working sets stay cached and time too fast.
+`--min-working-set-mb` raises `--num-layers` until the KV working set reaches
+the given size.
+
+```bash
+python benchmark.py --backends TRITON_ATTN --batch-specs q1s512 \
+    --num-q-heads 32 --num-kv-heads 8 --head-dim 128 \
+    --min-working-set-mb 96
+```
+
+## Prefill and CUDA graphs
+
+Specs are timed under CUDA graphs unless `--no-cuda-graphs` is passed.
+`ROCM_RDNA_ATTN` falls back to Triton for calls of more than 8 query
+tokens under capture, so time its prefill and extend specs without graphs:
+
+```bash
+python benchmark.py --backends ROCM_RDNA_ATTN --batch-specs q512s4096 \
+    --num-q-heads 32 --num-kv-heads 8 --head-dim 128 --dtype bfloat16 \
+    --no-cuda-graphs
+```
+
 ## Simplified Batch Specification Grammar
 
 Express workloads concisely using query length and sequence length:
@@ -151,36 +176,6 @@ python benchmark.py \
     --output-csv threshold_sweep.csv
 ```
 
-### FlashMLA Sparse Small-Head A/B
-
-Compares the native small-head ETAP kernel with the padded kernel (8/16/32
-heads padded to 64) at the attention-layer level. The config sweeps
-`num_q_heads` over 8/16/32/64; 64 heads are a sanity anchor because both arms
-run the same 64-head kernel.
-
-```bash
-# Native arm (ETAP kernel for 8/16/32 heads at every batch size)
-python benchmark.py --config configs/mla_sparse_small_heads.yaml \
-    --flashmla-small-head-kernel native
-
-# Padded arm (always pad to 64 heads)
-python benchmark.py --config configs/mla_sparse_small_heads.yaml \
-    --flashmla-small-head-kernel padded
-
-# Sweep the top-k width (the padded arm requires a multiple of 128)
-python benchmark.py --config configs/mla_sparse_small_heads.yaml \
-    --flashmla-small-head-kernel native --index-topk 8192 \
-    --output-csv native_topk8192.csv
-```
-
-`--flashmla-small-head-kernel native|padded` forces the kernel choice for
-8/16/32 heads on the benchmarked impl instance. Without it the config follows
-the production dispatch.
-
-The config sets `cuda_graphs: false`: with CUDA graphs the capture fails for
-`FLASHMLA_SPARSE` in `IndexGroup._convert_once`, which runs the layer-0 index
-conversion on a side stream.
-
 ### All Command-Line Options
 
 ```text
@@ -200,8 +195,6 @@ conversion on a side stream.
 --kv-lora-rank N                    # MLA KV LoRA rank
 --qk-nope-head-dim N                # MLA non-RoPE QK head dim
 --qk-rope-head-dim N                # MLA RoPE QK head dim
---index-topk N                      # Sparse MLA top-k width (default 2048)
---flashmla-small-head-kernel K     # Force native/padded FlashMLA small-head kernel
 
 # Benchmark settings
 --device DEVICE                     # Device (default: cuda:0)

@@ -15,6 +15,9 @@ PEAKS = {
     "gfx1151": (230.0, 43.0, 80, 1.48, 0.545, 32),
     "gfx1150": (81.0, 17.2, 32, 1.48, 0.545, 32),
     "gfx1201": (596.0, 128.0, 128, 2.15, 0.30, 16),
+    # Radeon PRO W7900, approximate (spec 864 GB/s, ~122 TFLOPS f16 WMMA,
+    # 96 CUs = 192 SIMDs); only scales %roof and pre-A/B ranking.
+    "gfx1100": (750.0, 120.0, 192, 2.0, 0.5, 32),
 }
 
 

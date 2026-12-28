@@ -38,6 +38,20 @@ def batch_spec_sort_key(spec: str) -> tuple[int, int, int]:
         return (0, 0, 0)
 
 
+def layers_for_working_set(
+    num_layers: int,
+    kv_bytes_per_layer: int,
+    min_working_set_mb: float | None,
+) -> int:
+    """Raise the layer count until the KV working set reaches the given size,
+    so it does not stay in the last-level cache.
+    """
+    if not min_working_set_mb or kv_bytes_per_layer <= 0:
+        return num_layers
+    needed = int(min_working_set_mb * 1024**2)
+    return max(num_layers, -(-needed // kv_bytes_per_layer))
+
+
 def run_do_bench(
     benchmark_fn,
     use_cuda_graphs: bool,
@@ -288,11 +302,19 @@ class BenchmarkConfig:
     torch_profile_dir: str | None = None
     torch_profile_iters: int = 3
     warmup_ms: int | None = None
+    # Grow num_layers until the KV working set reaches this size.
+    min_working_set_mb: float | None = None
 
     # Any CacheDType: "auto", "fp8", "int8_per_token_head", ...
     kv_cache_dtype: str = "auto"
     # Model whose config the backend sees (dtype, rotary dims, ...)
     model: str = "meta-llama/Meta-Llama-3-8B"
+
+    # Sliding window in keys (None: full attention).
+    sliding_window: int | None = None
+
+    # Speculative tokens per decode (0: none).
+    num_speculative_tokens: int = 0
 
     # MLA-specific
     prefill_backend: str | None = None
@@ -307,15 +329,8 @@ class BenchmarkConfig:
     sparse_mla_route: SparseMLAPrefillRoute | None = None
     sparse_mla_dense_mha_max_seq_len: int | None = None
     sparse_mla_masked_mha_max_seq_len: int | None = None
-    # "random", "prefix", "sliding_window"
-    sparse_mla_topk_pattern: str = "random"
+    sparse_mla_topk_pattern: str = "random"  # "random", "prefix", "sliding_window"
     num_splits: int | None = None  # FlashAttention split-K (0=auto, 1=disabled)
-    # Sparse MLA top-k width. None keeps the runner default (2048). The padded
-    # FlashMLA baseline requires a multiple of 128.
-    index_topk: int | None = None
-    # Force the FlashMLA sparse small-head kernel for A/B benchmarking:
-    # "native" always uses the ETAP kernel, "padded" always pads to 64 heads.
-    flashmla_small_head_kernel: str | None = None
 
 
 @dataclass(slots=True)
@@ -332,6 +347,8 @@ class BenchmarkResult:
     memory_allocated_mb: float | None = None
     memory_reserved_mb: float | None = None
     error: str | None = None
+    skip: str | None = None  # If set, benchmark was skipped with this reason
+    intermittent: str | None = None  # If set, benchmark is flaky with this reason
     actual_sparse_mla_route: SparseMLAPrefillRoute | None = None
 
     @property
@@ -341,16 +358,20 @@ class BenchmarkResult:
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for serialization."""
-        return {
+        result = {
             "config": asdict(self.config),
-            "mean_time": self.mean_time,
-            "median_time": self.median_time,
-            "std_time": self.std_time,
-            "min_time": self.min_time,
-            "max_time": self.max_time,
-            "throughput_tokens_per_sec": self.throughput_tokens_per_sec,
-            "memory_allocated_mb": self.memory_allocated_mb,
-            "memory_reserved_mb": self.memory_reserved_mb,
+            "mean_time": self.mean_time if not self.skip else None,
+            "median_time": self.median_time if not self.skip else None,
+            "std_time": self.std_time if not self.skip else None,
+            "min_time": self.min_time if not self.skip else None,
+            "max_time": self.max_time if not self.skip else None,
+            "throughput_tokens_per_sec": (
+                self.throughput_tokens_per_sec if not self.skip else None
+            ),
+            "memory_allocated_mb": (
+                self.memory_allocated_mb if not self.skip else None
+            ),
+            "memory_reserved_mb": (self.memory_reserved_mb if not self.skip else None),
             "error": self.error,
             "actual_sparse_mla_route": (
                 self.actual_sparse_mla_route.name
@@ -358,6 +379,14 @@ class BenchmarkResult:
                 else None
             ),
         }
+
+        # Only include skip/intermittent if present
+        if self.skip:
+            result["skip"] = self.skip
+        if self.intermittent:
+            result["intermittent"] = self.intermittent
+
+        return result
 
 
 class ResultsFormatter:
@@ -432,7 +461,12 @@ class ResultsFormatter:
             for backend in backends:
                 if backend in spec_results:
                     r = spec_results[backend]
-                    if r.success:
+                    if r.skip:
+                        # Skipped entry
+                        row.append("[yellow]skip[/]")
+                        if multi and compare_to_fastest:
+                            row.append("--")
+                    elif r.success:
                         timing = f"{r.mean_time:.6f}"
                         if r.actual_sparse_mla_route is not None:
                             timing += f"\n{r.actual_sparse_mla_route.name}"

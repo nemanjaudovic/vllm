@@ -60,15 +60,19 @@ RTOL = {"fp16": 1e-3, "bf16": 8e-3}
 # Search space; Hkv * row_groups * max_segments is capped at MAX_WG.
 GRID = {
     "waves": (2, 4, 8),
-    "max_segments": (1, 2, 3, 4, 5, 8),
+    "max_segments": (1, 2, 3, 4, 5, 8, 12, 16, 24, 32)
+    if os.environ.get("RDNA_TUNE_WIDE", "1") != "0"
+    else (1, 2, 3, 4, 5, 8),
     "min_segment_blocks": (1, 2, 4),
     "pipe": ("none", "prefetch", "v_in_lds"),
 }
 DOT_GRID = {
     "waves": (2, 4, 8),
-    "max_segments": (1, 2, 3, 4, 5, 8),
+    "max_segments": GRID["max_segments"],
 }
-MAX_WG = 64
+# 64 workgroups suit a 40-CU APU; a 96-CU gfx1100 (48 WGPs) needs several
+# hundred to fill.
+MAX_WG = int(os.environ.get("RDNA_TUNE_MAX_WG", "384"))
 # A point stuck for HANG_S is recorded as a hang and the process exits with
 # HANG_RC; rerun with --reuse.
 HANG_S = 240
@@ -1833,6 +1837,7 @@ _ENTRY = re.compile(r"^\s*\{([\w:, ]+)\},$")
 # The GPU family of each arch: its config tables (Arch in
 # csrc/rocm/rdna_attn_types.h).
 FAMILIES = {
+    "gfx1100": "Gfx1100",
     "gfx1150": "Gfx1150",
     "gfx1151": "Gfx1151",
     "gfx1152": "Gfx1150",

@@ -33,6 +33,27 @@ _SOURCES = (_CSRC / "rdna_decode_attn.cu", *_COMMON)
 _PREFILL_SOURCES = (_CSRC / "rdna_prefill_attn.cu", *_COMMON)
 
 
+# The Arch (rdna_attn_types.h) whose builds a target's _C runs.
+_ARCH_ENUM = {
+    "gfx1100": "Arch::kGfx1100",
+    "gfx1150": "Arch::kGfx1150",
+    "gfx1151": "Arch::kGfx1151",
+    "gfx1152": "Arch::kGfx1150",
+    "gfx1153": "Arch::kGfx1150",
+    "gfx1200": "Arch::kGfx1201",
+    "gfx1201": "Arch::kGfx1201",
+}
+
+
+def _arch_enum() -> str:
+    return _ARCH_ENUM[_arch()]
+
+
+# Launches through the JIT builds, for paths() (upstream's impl has no
+# prefill_calls counter).
+_calls = {"decode": 0, "prefill": 0}
+
+
 @functools.cache
 def _arch() -> str:
     """The target: RDNA_JIT_ARCH, else the current device's."""
@@ -44,14 +65,14 @@ _WRAPPER = """#include "rdna_decode_attn.cu"
 using namespace rdna;
 extern "C" __attribute__((visibility("default"))) void rdna_decode_launch(
     const LaunchArgs* a) {{
-  launch_decode<DecodeConfig{{{fields}}}, {batched}>(*a);
+  launch_decode<DecodeConfig{{{fields}}}, {batched}, {arch}>(*a);
 }}
 """
 _PREFILL_WRAPPER = """#include "rdna_prefill_attn.cu"
 using namespace rdna;
 extern "C" __attribute__((visibility("default"))) void rdna_prefill_launch(
     const PrefillArgs* a) {{
-  launch_prefill<PrefillConfig{{{fields}}}>(*a);
+  launch_prefill<PrefillConfig{{{fields}}}, {arch}>(*a);
 }}
 """
 
@@ -207,7 +228,7 @@ def _build(v: R.KernelVariant | R.PrefillVariant) -> Path:
         kernel, template = "decode_attn", _WRAPPER
         batched = "true" if v.batched else "false"
     wrapper = _cache / f"{tag}.hip"
-    _write(wrapper, template.format(fields=fields, batched=batched))
+    _write(wrapper, template.format(fields=fields, batched=batched, arch=_arch_enum()))
     clang, rpath = _toolchain()
     cmd = [
         *clang,
@@ -307,6 +328,7 @@ class Jit:
             mm_ranges.stride(0) if rows and v.batched else 0,
         )
         self._launch(ctypes.byref(args))
+        _calls["decode"] += 1
 
 
 class JitPrefill:
@@ -377,6 +399,7 @@ class JitPrefill:
             head_group,
         )
         self._launch(ctypes.byref(args))
+        _calls["prefill"] += 1
 
     def encoder_attn(
         self,
@@ -628,14 +651,15 @@ def paths():
         impls.append(self)
 
     def path() -> str:
-        if any(i.prefill_calls for i in impls) and not any(
-            i.fallback_calls for i in impls
-        ):
+        fell_back = any(i.fallback_calls for i in impls)
+        if fell_back:
+            return "triton"
+        if _calls["prefill"]:
             return "prefill"
         ran = any(i.kernel_calls for i in impls)
-        fell_back = any(i.fallback_calls for i in impls)
-        return "kernel" if ran and not fell_back else "triton"
+        return "kernel" if ran else "triton"
 
+    _calls["decode"] = _calls["prefill"] = 0
     cls.__init__ = spy
     try:
         yield path

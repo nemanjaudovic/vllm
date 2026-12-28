@@ -1469,7 +1469,7 @@ def apply_prefill(dec: dict, block_sizes: list[int]) -> int:
     dtype = utils.torch_dtype(dec["dtype"])
     for step in dec["steps"]:
         now = R.prefill_variant_for(
-            hq, hkv, d, dec["block_size"], 1, win, dtype, step["m"], causal
+            hq, hkv, d, dec["block_size"], 1, win, dtype, step["m"]
         )
         if step["current"] != (None if now is None else prefill_knobs_of(now)):
             print(f"{tag}: refused, the rows changed since they were measured")
@@ -1481,8 +1481,7 @@ def apply_prefill(dec: dict, block_sizes: list[int]) -> int:
             r[col["num_q_heads"]],
             r[col["num_kv_heads"]],
             r[col["window"]],
-            r[col["causal"]],
-        ) == (d, hq, hkv, win, causal)
+        ) == (d, hq, hkv, win)
 
     sizes = sorted({r[col["page_size"]] for r in rows if mine(r)}) or block_sizes
     kept = [r for r in rows if not mine(r)]
@@ -1526,7 +1525,6 @@ def apply_prefill(dec: dict, block_sizes: list[int]) -> int:
                 b,
                 **knobs,
                 dtype=torch.bfloat16 if bf16 else torch.float16,
-                causal=causal,
             )
             kept.append(R.prefill_config_fields(v))
             written += 1
@@ -1617,7 +1615,9 @@ def tune_prefill_batch(a) -> None:
         + f" batch {a.dtype}"
     )
     dev = torch.device("cuda")
-    rows = R.prefill_variants(hq, hkv, d, bs, win, dtype, causal)
+    if not causal:
+        raise SystemExit("upstream's prefill tables have no non-causal builds")
+    rows = R.prefill_variants(hq, hkv, d, bs, win, dtype)
     if not rows:
         raise SystemExit(f"{tag}: no prefill rows")
     # Rows differing in max_segments or head_group build the same kernel.
@@ -1770,7 +1770,7 @@ def apply_prefill_batch(dec: dict, block_sizes: list[int]) -> int:
     hq, hkv, d, win = dec["hq"], dec["hkv"], dec["d"], dec["window"]
     causal = dec.get("causal", 1)
     tag = f"{hq}/{hkv}/{d}" + (f" w{win}" if win else "") + " batch"
-    rows = R.prefill_variants(hq, hkv, d, dec["block_size"], win, torch.float16, causal)
+    rows = R.prefill_variants(hq, hkv, d, dec["block_size"], win, torch.float16)
     now = [prefill_knobs_of(v) | {"min_query_len": v.min_query_len} for v in rows]
     if now != dec["rows"]:
         print(f"{tag}: refused, the prefill builds changed since it was measured")
@@ -1784,13 +1784,14 @@ def apply_prefill_batch(dec: dict, block_sizes: list[int]) -> int:
             {
                 k[3]
                 for k in R._prefill_table()
-                if k[:3] == (hq, hkv, d) and k[4] == win and k[6] == causal
+                # upstream's key: (hq, hkv, d, page, window, dtype), causal only
+                if k[:3] == (hq, hkv, d) and k[4] == win
             }
         )
         or block_sizes
     )
     table = [
-        r for r in table if (r[0], r[1], r[2], r[3], r[9]) != (d, hq, hkv, win, causal)
+        r for r in table if (r[0], r[1], r[2], r[3]) != (d, hq, hkv, win)
     ]
     for page in pages:
         for c in dec["cells"]:
@@ -1805,7 +1806,6 @@ def apply_prefill_batch(dec: dict, block_sizes: list[int]) -> int:
                     c["min_keys"],
                     c["row"],
                     c["head_group"],
-                    causal,
                 ]
             )
     write_configs(

@@ -71,8 +71,8 @@ PREFILL_KNOBS = (
     "key_waves",
     "max_segments",
     "head_group",
-    "row_tiles",
 )
+# The fork's kernel also has row_tiles; upstream's PrefillVariant does not.
 
 
 def _visible_keys(m: int, s: int, window: int) -> int:

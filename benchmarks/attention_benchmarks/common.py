@@ -219,6 +219,8 @@ class MockLayer(AttentionLayerBase):
         # KV cache spec for get_kv_cache_config
         self._kv_cache_spec = kv_cache_spec
         self._attn_backend = attn_backend
+        # Text-only layer (newer vLLM's forward reads it).
+        self.use_mm_prefix = False
 
     def get_attn_backend(self):
         """Get the attention backend class (required by AttentionLayerBase)."""

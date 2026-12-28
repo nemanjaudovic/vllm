@@ -321,7 +321,7 @@ def _create_backend_impl(
         kv_cache_dtype=config.kv_cache_dtype,
     )
 
-    kv_cache_spec = AttentionSpec(
+    kv_cache_spec = _attn_spec(
         block_size=config.block_size,
         num_kv_heads=config.num_kv_heads,
         head_size=config.head_dim,
@@ -429,6 +429,15 @@ def dtype_size(config) -> int:
     return 1 if config.kv_cache_dtype.startswith("fp8") else config.dtype.itemsize
 
 
+def _attn_spec(**kw) -> AttentionSpec:
+    """AttentionSpec with the fields this vLLM has: upstream's has no
+    sliding_window (the impl gets the window itself)."""
+    import dataclasses
+
+    names = {f.name for f in dataclasses.fields(AttentionSpec)}
+    return AttentionSpec(**{k: v for k, v in kw.items() if k in names})
+
+
 def _kv_cache_spec(config: BenchmarkConfig, dtype: torch.dtype) -> AttentionSpec:
     if config.kv_cache_dtype == "auto":
         cache_dtype = dtype
@@ -436,7 +445,7 @@ def _kv_cache_spec(config: BenchmarkConfig, dtype: torch.dtype) -> AttentionSpec
         cache_dtype = current_platform.fp8_dtype()
     else:
         cache_dtype = STR_DTYPE_TO_TORCH_DTYPE[config.kv_cache_dtype]
-    return AttentionSpec(
+    return _attn_spec(
         block_size=config.block_size,
         num_kv_heads=config.num_kv_heads,
         head_size=config.head_dim,

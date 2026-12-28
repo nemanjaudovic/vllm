@@ -10,7 +10,8 @@ the vLLM Python environment (no GPU needed):
 
 For each export it applies the decisions to that family's tables (prefill,
 decode, decode_batch, then prefill_batch, which names the applied prefill rows),
-at pages 16 and 32. Then gfx1150's tables (no gfx1150 to tune on) get copies of
+at pages 16 and 32, and seed_spec.py gives every family untuned M 2..8 decode
+rows (spec decode is not tuned). Then gfx1150's tables (no gfx1150 to tune on) get copies of
 gfx1151's new rows, which are compiled for gfx1150 as a check. Finally the
 tables are checked the way tests/kernels/attention/test_rocm_rdna_hip.py checks
 them (every family serves the same shapes; every prefill-batch cell names an
@@ -107,6 +108,10 @@ def main() -> None:
 
     shapes = campaign_shapes(all_decisions)
     print(f"campaign shapes (hq, hkv, d, window): {sorted(shapes)}")
+    # Untuned M 2..8 rows for every family (gfx1150's are copied below).
+    run([sys.executable, ROOT / "seed_spec.py", "--families", *FAMILIES,
+         "--shapes", *(f"{hq}/{hkv}/{d}/w{w}" for hq, hkv, d, w in sorted(shapes))],
+        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
     sys_path()
     os.environ["RDNA_TABLES"] = "headers"
     import tables

@@ -12,13 +12,17 @@ page with the DFlash drafter at TP4).
 One job is one tools/tune.py invocation. Stages:
 
   prefill        --prefill per shape                              3 jobs
-  decode         one sequence, per shape and M 1..8              24 jobs
-  decode_batch   batched decode, per shape and M 1..8            24 jobs
+  decode         one sequence, per shape, M 1                     3 jobs
+  decode_batch   batched decode, per shape, M 1                   3 jobs
   -- apply prefill decisions (headers; no rebuild) --
   prefill_batch  --prefill-batch per shape (reads the applied prefill rows)  3 jobs
 
     python3 plan.py
     python3 plan.py --shapes 8/1/128 8/1/128/w2048 16/1/128   # other shapes
+    python3 plan.py --m 1 2 3 4 5 6 7 8                        # also spec decode
+
+M 2..8 (spec decode) is not tuned by default: seed_spec.py gives those rows
+untuned knobs (the CI test needs every shape to have M 1..8).
 """
 
 import argparse
@@ -46,7 +50,7 @@ def shape_id(hq, hkv, d, win) -> str:
     return f"{hq}-{hkv}-{d}" + (f"-w{win}" if win else "")
 
 
-def jobs(stage: str, shapes) -> list[tuple[str, str]]:
+def jobs(stage: str, shapes, ms=(1,)) -> list[tuple[str, str]]:
     out = []
     for hq, hkv, d, win in shapes:
         base = f"--hq {hq} --hkv {hkv} --head-dim {d}" + (f" --window {win}" if win else "")
@@ -56,9 +60,8 @@ def jobs(stage: str, shapes) -> list[tuple[str, str]]:
         elif stage == "prefill_batch":
             out.append((f"{sid}", f"--prefill-batch {base}"))
     if stage in ("decode", "decode_batch"):
-        # M 2..8 (spec decode, the weakest cells today) before M 1, and
-        # shape-major within each M so every shape gets early coverage.
-        for m in (2, 3, 4, 5, 6, 7, 8, 1):
+        # Shape-major within each M so every shape gets early coverage.
+        for m in ms:
             for hq, hkv, d, win in shapes:
                 base = f"--hq {hq} --hkv {hkv} --head-dim {d}" + (
                     f" --window {win}" if win else ""
@@ -72,6 +75,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--stages", nargs="+", default=list(STAGES), choices=STAGES)
     p.add_argument("--shapes", nargs="+", help="only these, as Hq/Hkv/D or Hq/Hkv/D/wW")
+    p.add_argument("--m", nargs="+", type=int, default=[1], help="decode M values (default 1)")
     a = p.parse_args()
     shapes = list(SHAPES)
     if a.shapes:
@@ -83,7 +87,7 @@ def main() -> None:
     for stage in a.stages:
         d = RUNS / stage
         d.mkdir(parents=True, exist_ok=True)
-        js = jobs(stage, shapes)
+        js = jobs(stage, shapes, a.m)
         (d / "jobs.txt").write_text("".join(f"{jid}\t{TUNE} {args}\n" for jid, args in js))
         print(f"{stage}: {len(js)} jobs -> {d / 'jobs.txt'}")
     print(f"{len(shapes)} shapes: " + ", ".join(shape_id(*s) for s in shapes))

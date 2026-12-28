@@ -8,8 +8,15 @@ Adds and tunes the table rows `ROCM_RDNA_ATTN` needs to run Muse Glimmer 1.0/1.5
 - Per TP4 rank: **8 query heads, 1 KV head (replicated), D=128**, so shapes
   **8/1/128 window 0** and **8/1/128 window 2048**. Neither is in any table today,
   so every Glimmer TP4 attention call falls back to Triton.
-- Mistral Small (32 query heads, 8 KV heads, D=128, no sliding window) per TP4
-  rank: **8/2/128 window 0**, also in no table today.
+- Mistral Small 3.2 24B Instruct 2506 and Mistral Small 24B Instruct 2501 (both
+  32 query heads, 8 KV heads, D=128, no sliding window) per TP4 rank:
+  **8/2/128 window 0**, also in no table today.
+- Tuned: prefill, prefill batches (mixed batches' prefill part) and decode at
+  M=1 (pure decode, and the decode part of mixed batches), one sequence and
+  batched. Spec decode (M 2..8) is not tuned: `seed_spec.py` gives those rows
+  the knobs of an existing shape with the same GQA ratio (16/2/128 for 8/1/128,
+  32/8/128 for 8/2/128), because the CI test needs every shape to have M 1..8.
+  `plan.py --m 1 2 3 4 5 6 7 8` tunes them too.
 - Pages: 16, and 32 for runs with the DFlash drafter (vLLM grows the target's KV
   page to match the drafter's: 8 vs 2 KV heads at TP4 gives 2x). Rows are tuned at
   page 16 and applied at 16 and 32. The drafter's own attention is non-causal
@@ -53,7 +60,7 @@ for the machine's arch):
 ```bash
 python3 preflight.py                 # all "ok" (kernel sources must match)
 python3 smoke.py --gpu 0             # "smoke passed"
-python3 plan.py                      # 3 prefill, 24 decode, 24 decode_batch, 3 prefill_batch jobs
+python3 plan.py                      # 3 prefill, 3 decode, 3 decode_batch, 3 prefill_batch jobs
 
 python3 worker.py --stages prefill decode decode_batch --gpus 0-3   # in tmux
 python3 worker.py --status
@@ -68,6 +75,7 @@ for s in decode decode_batch prefill_batch; do
   python3 benchmarks/kernels/rocm_rdna_hip_attn/tools/tune.py \
       --apply runs/$s/decisions.jsonl --block-sizes 16 32
 done
+python3 seed_spec.py --families <Family> --check   # untuned M 2..8 rows, checked on GPU 0
 
 GPUS="0 1 2 3" ./run_ab.sh            # ab_results/report_<arch>.md
 ./export_arch.sh                     # exports/glimmer_<family>_<host>_<date>.tar.gz
@@ -83,11 +91,14 @@ gfx1151 the fork's own APU grid (what its existing tables were tuned with).
 Estimates (gfx1100 measured: 1.4 s per decode point, 2.3 s per batched point,
 ~16 min per prefill job, ~1 min per prefill-batch job):
 
-| Family | Decode + batched points | GPU-hours | Wall |
+| Family | Decode + batched points (M=1) | GPU-hours | Wall |
 |---|---:|---:|---:|
-| gfx1100 | ~141k (Glimmer ~101k + Mistral ~40k) | ~65-75 | ~16-19 h on 4 GPUs |
-| gfx1201 | ~134k | ~60-80 | per GPU count |
-| gfx1151 | ~70k | ~55-85 (slower GPU) | ~3 days on 1 GPU |
+| gfx1100 | ~11.2k | ~7 | ~2-3 h on 4 GPUs |
+| gfx1201 | ~11.2k | ~6-9 | per GPU count |
+| gfx1151 | ~6.4k | ~8-15 (slower GPU) | ~half a day on 1 GPU |
+
+Plus the A/B (`run_ab.sh`). With `plan.py --m 1 2 3 4 5 6 7 8` (spec decode
+too) the points grow ~13x (gfx1100 ~141k, ~16-19 h on 4 GPUs).
 
 ## After all arches
 

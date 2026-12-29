@@ -50,3 +50,22 @@ already in the tables and would be refused ("the row changed since it was measur
 
 Then copy the tables into the vLLM branch with `./install_tables.sh <vllm tree>` and
 commit there.
+
+# gfx1201 (R9700S, 8 GPUs): state on 2026-12-29
+
+- Tuned on vLLM main `a3e3e9e93` (same RDNA kernel sources as this workspace), ROCm
+  10.4 nightly: prefill, prefill batches and decode M=1 (one sequence and batched) for
+  8/1/128 w0, 8/1/128 w2048 and 8/2/128, applied at pages 16 and 32 to the `kGfx1201*`
+  tables (186 rows).
+- A/B vs TRITON_ATTN (`handoff/report_gfx1201.md`, 1548 cells, all kernel, all
+  numerically ok). Without the 48 mixed cells that have M > 1 decodes: decode 1.30x,
+  decode_batch 1.25x, prefill 1.87x, prefill_batch 1.46x, mixed 1.64x. Weak spot: many
+  short decodes plus a short prefill (worst 0.52x, 32q1s1k_2q1k on 8/1/128 w0).
+- Export: `handoff/glimmer_Gfx1201_mkm-33cv-super4_20261229_1122.tar.gz`. The files in
+  `runs/` on this branch are gfx1100's; gfx1201's have the same names and are only in
+  the export.
+- **No M 2..8 rows for gfx1201 yet**, so spec decode on these shapes runs on Triton,
+  and the test that every family serves the same shapes will not pass. They were left
+  out because decode builds with more than 8 query rows per workgroup miss
+  `tune.check`'s fp16 limit here (relative error 3.5-5.7e-2 against 1e-3), including
+  33 of the 80 shipped single-sequence D=128 rows checked. Cause not known yet.

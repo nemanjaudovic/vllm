@@ -12,17 +12,17 @@ page with the DFlash drafter at TP4).
 One job is one tools/tune.py invocation. Stages:
 
   prefill        --prefill per shape                              3 jobs
-  decode         one sequence, per shape, M 1                     3 jobs
-  decode_batch   batched decode, per shape, M 1                   3 jobs
+  decode         one sequence, per shape and M 1..8              24 jobs
+  decode_batch   batched decode, per shape and M 1..8            24 jobs
   -- apply prefill decisions (headers; no rebuild) --
   prefill_batch  --prefill-batch per shape (reads the applied prefill rows)  3 jobs
 
     python3 plan.py
     python3 plan.py --shapes 8/1/128 8/1/128/w2048 16/1/128   # other shapes
-    python3 plan.py --m 1 2 3 4 5 6 7 8                        # also spec decode
+    python3 plan.py --stages decode decode_batch --m 2 3 4 5 6 7 8   # spec decode only
 
-M 2..8 (spec decode) is not tuned by default: seed_spec.py gives those rows
-untuned knobs (the CI test needs every shape to have M 1..8).
+M 2..8 is spec decode. seed_spec.py fills any M 2..8 row left untuned (the CI
+test needs every shape to have M 1..8); after a full run it adds nothing.
 """
 
 import argparse
@@ -75,7 +75,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--stages", nargs="+", default=list(STAGES), choices=STAGES)
     p.add_argument("--shapes", nargs="+", help="only these, as Hq/Hkv/D or Hq/Hkv/D/wW")
-    p.add_argument("--m", nargs="+", type=int, default=[1], help="decode M values (default 1)")
+    p.add_argument("--m", nargs="+", type=int, default=list(range(1, 9)), help="decode M values (default 1..8)")
     a = p.parse_args()
     shapes = list(SHAPES)
     if a.shapes:

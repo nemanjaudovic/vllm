@@ -3,8 +3,8 @@
 You are running one machine's part of a tuning campaign that adds the table rows
 vLLM's `ROCM_RDNA_ATTN` attention backend needs for Muse Glimmer and Mistral
 Small at tensor parallel 4 (shapes 8/1/128 window 0 and window 2048, and 8/2/128
-window 0; pages 16 and 32). Prefill, prefill batches and decode at M=1 are
-tuned; spec-decode rows (M 2..8) get untuned knobs from `seed_spec.py`. The same
+window 0; pages 16 and 32). Prefill, prefill batches and decode at M 1..8
+(pure, mixed and spec decode) are tuned. The same
 package runs on a gfx1100, a gfx1201 and a gfx1151 machine; the results are
 merged afterwards. Read `GLIMMER.md` once in full; this file is the procedure and
 the rules. Report to the user at every **REPORT**.
@@ -77,7 +77,7 @@ for s in decode decode_batch prefill_batch; do
   python3 benchmarks/kernels/rocm_rdna_hip_attn/tools/tune.py \
       --apply runs/$s/decisions.jsonl --block-sizes 16 32
 done
-python3 seed_spec.py --families <Family> --check   # Gfx1100, Gfx1201 or Gfx1151; "N/N rows correct"
+python3 seed_spec.py --families <Family> --check   # Gfx1100, Gfx1201 or Gfx1151; "0 rows added", "N/N rows correct"
 git add -A && git commit -m "<family>: apply Glimmer decisions"
 GPUS="<gpus, space-separated>" ./run_ab.sh
 ./export_arch.sh

@@ -97,20 +97,26 @@ def main() -> None:
         per_family[fam] = files
         print(f"== {exp}: {fam}, stages {list(files)}")
 
+    shapes = campaign_shapes(all_decisions)
+    shape_args = ["--shapes", *(f"{hq}/{hkv}/{d}/w{w}" for hq, hkv, d, w in sorted(shapes))]
     # Apply, per family, reading that family's tables (RDNA_TABLES_FAMILY).
     for fam, files in per_family.items():
         env = dict(os.environ, RDNA_TABLES="headers", RDNA_TABLES_FAMILY=fam, PYTHONDONTWRITEBYTECODE="1")
+        # M 2..8 decisions measured against seed_spec.py's placeholders (their
+        # "current" row) apply only on top of those placeholders.
+        if any(d.get("current") is not None and d["m"] > 1
+               for st in ("decode", "decode_batch") if st in files
+               for d in map(json.loads, files[st].read_text().splitlines())):
+            run([sys.executable, ROOT / "seed_spec.py", "--families", fam, *shape_args], env=env)
         for st in STAGES:
             if st in files:
                 out = run([sys.executable, TUNE, "--apply", files[st], "--block-sizes", *PAGES], env=env)
                 if "refused" in out:
                     raise SystemExit(f"{fam} {st}: decisions refused (see above)")
 
-    shapes = campaign_shapes(all_decisions)
     print(f"campaign shapes (hq, hkv, d, window): {sorted(shapes)}")
-    # Untuned M 2..8 rows for every family (gfx1150's are copied below).
-    run([sys.executable, ROOT / "seed_spec.py", "--families", *FAMILIES,
-         "--shapes", *(f"{hq}/{hkv}/{d}/w{w}" for hq, hkv, d, w in sorted(shapes))],
+    # Untuned M 2..8 rows wherever a campaign left them (gfx1150's are copied below).
+    run([sys.executable, ROOT / "seed_spec.py", "--families", *FAMILIES, *shape_args],
         env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
     sys_path()
     os.environ["RDNA_TABLES"] = "headers"

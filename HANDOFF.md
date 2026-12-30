@@ -75,3 +75,21 @@ commit there.
   limit here (relative error 3.5-5.7e-2 against 1e-3), including 33 of the 80 shipped
   single-sequence D=128 rows checked. The tuner rejects them, so no new row uses one.
   Cause not known yet; a fix in the kernel source means tuning M 2..8 again.
+
+# gfx1151 (Radeon 8060S, Strix Halo, 1 GPU): state on 2026-12-30
+
+- Tuned on vLLM main `3a6e000943` + PR #69877 (same RDNA kernel sources as this
+  workspace), ROCm 10.3.0rc1: prefill, prefill batches and decode M=1 (one sequence and
+  batched) for 8/1/128 w0, 8/1/128 w2048 and 8/2/128, applied at pages 16 and 32 to the
+  `kGfx1151*` tables (202 rows).
+- A/B vs TRITON_ATTN (`handoff/report_gfx1151.md`, 1548 cells, all kernel, all
+  numerically ok). Without the 48 mixed cells that have M > 1 decodes: decode 1.75x,
+  decode_batch 1.25x, prefill 3.65x, prefill_batch 3.48x, mixed 3.07x; worst 0.95x
+  (64q1s1k_q512 on 8/2/128 w0). Those 48 cells ran on `seed_spec.py` placeholders.
+- Export: `handoff/glimmer_Gfx1151_strix-halo_20261229_1839.tar.gz` (M=1 only; its A/B
+  results leave out the spec-decode cells).
+- **Spec decode (M 2..8) is not in these tables yet**, neither tuned rows nor
+  placeholders; tuning is running. The placeholders are slow for 8/2/128 with one
+  sequence (0.77x Triton, worst 0.39x), so do not ship them for gfx1151. M 2..8 is
+  tuned with the rows absent (`current` is null), so the decisions apply directly to
+  these tables. A new export will replace this one.

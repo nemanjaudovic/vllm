@@ -64,8 +64,14 @@ commit there.
 - Export: `handoff/glimmer_Gfx1201_mkm-33cv-super4_20261229_1122.tar.gz`. The files in
   `runs/` on this branch are gfx1100's; gfx1201's have the same names and are only in
   the export.
-- **No M 2..8 rows for gfx1201 yet**, so spec decode on these shapes runs on Triton,
-  and the test that every family serves the same shapes will not pass. They were left
-  out because decode builds with more than 8 query rows per workgroup miss
-  `tune.check`'s fp16 limit here (relative error 3.5-5.7e-2 against 1e-3), including
-  33 of the 80 shipped single-sequence D=128 rows checked. Cause not known yet.
+- **Spec decode (M 2..8), added later on 2026-12-29:** 42 jobs (one sequence and batched,
+  same three shapes), tuned at fp16 / page 16, each winner applied to fp16 and bf16 at
+  pages 16 and 32: 168 rows, all 168 correct on the GPU. A/B vs TRITON_ATTN
+  (`handoff/report_gfx1201_spec.md`, 3864 cells, 3792 timed, 72 on Triton because the
+  batch exceeds the decode scratch): one sequence 1.50x, batched 1.54x, mixed 1.31x;
+  worst 0.49x (32q3s1k_q512 on 8/1/128 w0). Export with these jobs:
+  `handoff/glimmer_Gfx1201_mkm-33cv-super4_20261230_1024.tar.gz`.
+- Decode builds with more than 8 query rows per workgroup miss `tune.check`'s fp16
+  limit here (relative error 3.5-5.7e-2 against 1e-3), including 33 of the 80 shipped
+  single-sequence D=128 rows checked. The tuner rejects them, so no new row uses one.
+  Cause not known yet; a fix in the kernel source means tuning M 2..8 again.

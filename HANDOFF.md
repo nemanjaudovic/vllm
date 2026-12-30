@@ -51,6 +51,24 @@ already in the tables and would be refused ("the row changed since it was measur
 Then copy the tables into the vLLM branch with `./install_tables.sh <vllm tree>` and
 commit there.
 
+# gfx1100 spec decode (M 2..8): state on 2026-12-30
+
+- All 42 jobs done on W7900 (one sequence and batched; 8/1/128 w0, 8/1/128 w2048,
+  8/2/128). Winners applied at pages 16 and 32: 80 one-sequence and 8 batched rows
+  replaced; `seed_spec.py --check`: 168/168 rows correct.
+- Kept as placeholders: one sequence 8/1/128 w0 M=4, and 19 of the 21 batched jobs
+  (all but 8/1/128 w2048 M=2 and 8/2/128 M=8), where no candidate passed the tuner.
+- A/B vs TRITON_ATTN (`handoff/report_gfx1100.md`, 3312 cells, all kernel, all
+  numerically ok): spec decode one sequence 1.47x (was 0.80x), batched 1.68x (was
+  1.66x); decode 1.34x, decode_batch 1.36x, prefill 2.22x, prefill_batch 1.51x,
+  mixed 2.32x.
+- Weak spots: one sequence 8/1/128 w0 M=4 0.72x, worst 0.29x at 64k (the best
+  candidate scores 3.76x over the placeholder but is 8% slower at 128 tokens, so the
+  tuner rejected it); batches of 2 long sequences on 8/2/128 (worst 0.38x) and
+  8/1/128 w0 (worst 0.54x).
+- Export: `handoff/glimmer_Gfx1100_super1_20261230_1747.tar.gz` (replaces the
+  2026-12-28 one). The rows are in vLLM branch `rdna-glimmer-mistral-tp4`.
+
 # gfx1201 (R9700S, 8 GPUs): state on 2026-12-29
 
 - Tuned on vLLM main `a3e3e9e93` (same RDNA kernel sources as this workspace), ROCm
